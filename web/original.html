@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Original PM10 Data (0.75°)</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: sans-serif;
+        }
+
+        #map {
+            height: 100vh;
+            width: 100%;
+        }
+
+        .info-panel {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 1000;
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.2);
+            max-width: 300px;
+        }
+
+        .back-link {
+            position: absolute;
+            top: 10px;
+            left: 50px;
+            z-index: 1000;
+            background: white;
+            padding: 10px 15px;
+            border-radius: 5px;
+            box-shadow: 0 0 5px rgba(0, 0, 0, 0.2);
+            text-decoration: none;
+            color: #333;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+    <a href="index.html" class="back-link">← Back to Home</a>
+    <div id="map"></div>
+    <div class="info-panel">
+        <h2>Original Grid (0.75°)</h2>
+        <p>Showing 84 data points.</p>
+    </div>
+
+    <!-- Load Data -->
+    <script src="points.js"></script>
+
+    <script>
+        var map = L.map('map').setView([26.25, 51.0], 6);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: 'OSM' }).addTo(map);
+
+        function getColor(d) {
+            return d > 600 ? '#800026' : d > 500 ? '#BD0026' : d > 450 ? '#E31A1C' : d > 400 ? '#FC4E2A' : d > 350 ? '#FD8D3C' : '#FEB24C';
+        }
+
+        if (typeof originalData !== 'undefined') {
+            originalData.forEach(point => {
+                var circle = L.circleMarker([point.lat, point.lon], {
+                    color: 'white', weight: 1, fillColor: getColor(point.value), fillOpacity: 0.8, radius: 8
+                }).addTo(map);
+
+                circle.bindPopup(`<b>Location:</b> ${point.location}<br><b>Mean PM10:</b> ${point.value} µg/m³`);
+                circle.on('mouseover', function (e) { this.openPopup(); this.setStyle({ weight: 3, color: '#3388ff' }); });
+                circle.on('mouseout', function (e) { this.closePopup(); this.setStyle({ weight: 1, color: 'white' }); });
+            });
+        }
+    </script>
+</body>
+
+</html>

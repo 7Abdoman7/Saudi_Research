@@ -1,0 +1,506 @@
+[
+    {
+        "lat": 28.5,
+        "lon": 47.0,
+        "value": 439.86,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 28.5,
+        "lon": 47.75,
+        "value": 432.62,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 28.5,
+        "lon": 48.5,
+        "value": 400.96,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 28.5,
+        "lon": 49.25,
+        "value": 381.16,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 28.5,
+        "lon": 50.0,
+        "value": 378.95,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 28.5,
+        "lon": 50.75,
+        "value": 379.41,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 28.5,
+        "lon": 51.5,
+        "value": 342.52,
+        "location": "Iran"
+    },
+    {
+        "lat": 28.5,
+        "lon": 52.25,
+        "value": 346.34,
+        "location": "Iran"
+    },
+    {
+        "lat": 28.5,
+        "lon": 53.0,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 28.5,
+        "lon": 53.75,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 28.5,
+        "lon": 54.5,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 28.5,
+        "lon": 55.25,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.75,
+        "lon": 47.0,
+        "value": 444.04,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.75,
+        "lon": 47.75,
+        "value": 443.42,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.75,
+        "lon": 48.5,
+        "value": 415.76,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.75,
+        "lon": 49.25,
+        "value": 399.62,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.75,
+        "lon": 50.0,
+        "value": 386.6,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.75,
+        "lon": 50.75,
+        "value": 387.19,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.75,
+        "lon": 51.5,
+        "value": 346.61,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.75,
+        "lon": 52.25,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.75,
+        "lon": 53.0,
+        "value": 342.07,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.75,
+        "lon": 53.75,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.75,
+        "lon": 54.5,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.75,
+        "lon": 55.25,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.0,
+        "lon": 47.0,
+        "value": 445.19,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.0,
+        "lon": 47.75,
+        "value": 448.48,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.0,
+        "lon": 48.5,
+        "value": 446.53,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.0,
+        "lon": 49.25,
+        "value": 420.3,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 27.0,
+        "lon": 50.0,
+        "value": 401.67,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.0,
+        "lon": 50.75,
+        "value": 380.24,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.0,
+        "lon": 51.5,
+        "value": 353.97,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.0,
+        "lon": 52.25,
+        "value": 341.12,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.0,
+        "lon": 53.0,
+        "value": 353.93,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 27.0,
+        "lon": 53.75,
+        "value": NaN,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.0,
+        "lon": 54.5,
+        "value": 343.24,
+        "location": "Iran"
+    },
+    {
+        "lat": 27.0,
+        "lon": 55.25,
+        "value": 356.09,
+        "location": "Iran"
+    },
+    {
+        "lat": 26.25,
+        "lon": 47.0,
+        "value": 432.46,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 26.25,
+        "lon": 47.75,
+        "value": 442.9,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 26.25,
+        "lon": 48.5,
+        "value": 447.77,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 26.25,
+        "lon": 49.25,
+        "value": 439.92,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 26.25,
+        "lon": 50.0,
+        "value": 420.33,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 26.25,
+        "lon": 50.75,
+        "value": 397.88,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 51.5,
+        "value": 374.66,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 52.25,
+        "value": 364.41,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 53.0,
+        "value": 398.57,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 53.75,
+        "value": 358.38,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 54.5,
+        "value": 353.64,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 26.25,
+        "lon": 55.25,
+        "value": 372.71,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 47.0,
+        "value": 432.75,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 25.5,
+        "lon": 47.75,
+        "value": 436.61,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 25.5,
+        "lon": 48.5,
+        "value": 447.68,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 25.5,
+        "lon": 49.25,
+        "value": 429.89,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 25.5,
+        "lon": 50.0,
+        "value": 410.08,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 25.5,
+        "lon": 50.75,
+        "value": 399.79,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 51.5,
+        "value": 395.51,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 52.25,
+        "value": 412.11,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 53.0,
+        "value": 368.03,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 53.75,
+        "value": 356.98,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 54.5,
+        "value": 367.84,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 25.5,
+        "lon": 55.25,
+        "value": 390.83,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 47.0,
+        "value": 432.38,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 47.75,
+        "value": 439.86,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 48.5,
+        "value": 447.54,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 49.25,
+        "value": 450.99,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 50.0,
+        "value": 426.94,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 50.75,
+        "value": 409.29,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.75,
+        "lon": 51.5,
+        "value": 407.69,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 52.25,
+        "value": 391.76,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 53.0,
+        "value": 403.03,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 53.75,
+        "value": 386.29,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 54.5,
+        "value": 381.23,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.75,
+        "lon": 55.25,
+        "value": 400.19,
+        "location": "United Arab Emirates"
+    },
+    {
+        "lat": 24.0,
+        "lon": 47.0,
+        "value": 426.7,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 47.75,
+        "value": 422.56,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 48.5,
+        "value": 447.49,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 49.25,
+        "value": 458.78,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 50.0,
+        "value": 450.65,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 50.75,
+        "value": 423.12,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 51.5,
+        "value": 416.46,
+        "location": "Saudi Arabia"
+    },
+    {
+        "lat": 24.0,
+        "lon": 52.25,
+        "value": 423.92,
+        "location": "Persian Gulf (Sea)"
+    },
+    {
+        "lat": 24.0,
+        "lon": 53.0,
+        "value": 419.65,
+        "location": "United Arab Emirates"
+    },
+    {
+        "lat": 24.0,
+        "lon": 53.75,
+        "value": 421.53,
+        "location": "United Arab Emirates"
+    },
+    {
+        "lat": 24.0,
+        "lon": 54.5,
+        "value": 409.04,
+        "location": "United Arab Emirates"
+    },
+    {
+        "lat": 24.0,
+        "lon": 55.25,
+        "value": 411.69,
+        "location": "United Arab Emirates"
+    }
+]
