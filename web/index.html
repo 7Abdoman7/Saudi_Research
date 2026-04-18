@@ -309,14 +309,14 @@
 <div class="hero">
     <div class="hero-badge">🌍 Research Project — Eastern Arabian Peninsula</div>
     <h1>PM10 Spatial Downscaling Pipeline</h1>
-    <p>KNN-IDW &amp; RFSI methods to enhance ERA5 dust aerosol data from 83 km → 28 km resolution across 22 years of 3-hourly observations.</p>
+    <p>Adaptive Variable-K KNN &amp; RFSI methods to enhance ERA5 dust aerosol data from 83 km → 28 km resolution across 22 years of observations.</p>
 
     <div class="hero-metrics">
         <div class="metric-pill">R² = <span>0.9032</span></div>
-        <div class="metric-pill">RMSE = <span>7.65%</span> of mean</div>
+        <div class="metric-pill">LOO-CV R² = <span>0.4394</span></div>
         <div class="metric-pill"><span>64,288</span> time steps</div>
         <div class="metric-pill"><span>22 years</span> (2003–2024)</div>
-        <div class="metric-pill">Bias = <span>0.53%</span></div>
+        <div class="metric-pill">Var-K Boost = <span>+46.6%</span></div>
     </div>
 
     <div class="hero-cta">
@@ -347,20 +347,20 @@
             <div class="pipeline-step">
                 <div class="step-num">Step 03</div>
                 <div class="step-icon">🧩</div>
-                <div class="step-title">KNN / RFSI Downscaling</div>
-                <div class="step-desc">KNN-IDW (k=5) for pure spatial interpolation. RFSI (Random Forest + spatial neighbor observations) for feature-informed downscaling.</div>
+                <div class="step-title">Adaptive Downscaling</div>
+                <div class="step-desc">Variable-K KNN for adaptive geometric interpolation. RFSI (Random Forest + spatial neighbor observations) for feature-informed downscaling.</div>
             </div>
             <div class="pipeline-step">
                 <div class="step-num">Step 04</div>
                 <div class="step-icon">🔬</div>
                 <div class="step-title">Validation</div>
-                <div class="step-desc">Spatial LOO cross-validation on the coarse grid. True Reverse Validation using only the 562 new virtual points. R² = 0.9032.</div>
+                <div class="step-desc">Spatial LOO cross-validation with local optimization. True Reverse Validation using only the 562 new virtual points. R² = 0.9032.</div>
             </div>
             <div class="pipeline-step">
                 <div class="step-num">Step 05</div>
                 <div class="step-icon">📊</div>
                 <div class="step-title">Output &amp; Analysis</div>
-                <div class="step-desc">0.25° NetCDF (19 × 34 = 646 grid points, ~330 MB). Interactive web maps. Documented error bounds and recommended uses.</div>
+                <div class="step-desc">0.25° NetCDF (19 × 34 = 646 grid points). Interactive web maps. High-quality foundational data for LSTM temporal forecasting.</div>
             </div>
         </div>
     </div>
@@ -383,14 +383,14 @@
                 <div class="stat-sub">19 × 34 at 0.25° ≈ 28 km</div>
             </div>
             <div class="stat-card">
-                <div class="stat-num">562</div>
-                <div class="stat-label">New virtual points</div>
-                <div class="stat-sub">Newly interpolated locations</div>
+                <div class="stat-num">0.4394</div>
+                <div class="stat-label">Spatial LOO-CV R²</div>
+                <div class="stat-sub">Adaptive Variable K Method</div>
             </div>
             <div class="stat-card">
-                <div class="stat-num">64k</div>
-                <div class="stat-label">Time steps</div>
-                <div class="stat-sub">3-hourly, 2003–2024</div>
+                <div class="stat-num">46.6%</div>
+                <div class="stat-label">Performance Improvement</div>
+                <div class="stat-sub">vs. Fixed K Baseline</div>
             </div>
             <div class="stat-card">
                 <div class="stat-num">0.9032</div>
@@ -405,34 +405,33 @@
 <section>
     <div class="container">
         <h2 class="section-title">⚙️ Algorithm Design</h2>
-        <p class="section-sub">Two complementary downscaling approaches, both grounded in Tobler's First Law of Geography.</p>
+        <p class="section-sub">Two complementary downscaling approaches: one geometric, one physical.</p>
         <div class="algo-grid">
             <div class="algo-card">
-                <h3>KNN with Inverse Distance Weighting</h3>
-                <p>Pure spatial interpolation. For each fine-grid point x*, find k=5 nearest coarse-grid neighbors and compute a distance-weighted average.</p>
+                <h3>Adaptive Variable-K KNN</h3>
+                <p>Advanced geometric interpolation. Instead of a fixed radius, it optimizes the number of neighbors (k) for every specific coordinate on the map.</p>
                 <ul>
-                    <li>Non-parametric — no distributional assumptions</li>
-                    <li>Pre-computes neighbors once for all 64k time steps</li>
-                    <li>Handles NaN via weight re-normalization</li>
-                    <li>Runtime: &lt; 5 minutes for full dataset</li>
+                    <li>Optimizes K locally (range 3-12) via LOO-CV</li>
+                    <li>Adapts to coastline vs. desert dynamics</li>
+                    <li><strong>Pros</strong>: High integrity, no external bias</li>
+                    <li><strong>Cons</strong>: Purely geometric (ignores wind)</li>
                 </ul>
-                <code>ŷ(x*) = Σ wᵢ·yᵢ,  wᵢ = 1 / (d(x*, xᵢ) + ε)
-weights normalized:  w̃ᵢ = wᵢ / Σwⱼ
-epsilon = 1e-10  (numerical stability)</code>
+                <code>ŷ(x*) = Σ wᵢ·yᵢ, wᵢ = 1 / (d(x*, xᵢ) + ε)
+K is optimized per point (3 to 12)
+46% improvement over fixed-K baseline</code>
             </div>
             <div class="algo-card active">
-                <h3>RFSI — Random Forest Spatial Interpolation</h3>
-                <p>Extends KNN-IDW by training a Random Forest with spatial neighbor observations as features, explicitly encoding spatial context without a separate IDW residual step.</p>
+                <h3>RFSI — Regression Model</h3>
+                <p>Physically-informed downscaling. Combines spatial neighbors with meteorological covariates like wind speed and direction to predict dust transport.</p>
                 <ul>
-                    <li>Features: [lat, lon, t2m, RH, wind_speed, wind_dir, PM10_nn1…5, dist_nn1…5]</li>
-                    <li>Trained on 2,000 randomly sampled time steps (subsampling for efficiency)</li>
-                    <li>Leave-one-out spatial CV ensures fair evaluation</li>
-                    <li>Chunk-based fine-grid prediction (~200 steps/chunk)</li>
+                    <li>Features: Wind Speed/Dir, Temp, Humidity</li>
+                    <li>Learns "Why" PM10 is at a specific location</li>
+                    <li><strong>Pros</strong>: Physically realistic transport</li>
+                    <li><strong>Cons</strong>: Inherits bias from auxiliary data</li>
                 </ul>
-                <code>X = [lat, lon, aux_features,
+                <code>X = [lat, lon, [Wind, Temp, RH],
      PM10_neighbor_1..k, dist_1..k]
-y = PM10_observed
-RF.fit(X, y)  →  RF.predict(X_fine)</code>
+y = PM10_observed (ECMWF)</code>
             </div>
         </div>
     </div>

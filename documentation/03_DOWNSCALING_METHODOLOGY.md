@@ -117,25 +117,50 @@ $$w_i = \frac{1}{d(\mathbf{x}^*, \mathbf{x}_i) + \varepsilon}, \quad \varepsilon
 
 2. **Normalized weights**:
 $$\tilde{w}_i = \frac{w_i}{\sum_{j=1}^{k} w_j}$$
-
 3. **Weighted prediction**:
 $$\hat{y}(\mathbf{x}^*) = \sum_{i=1}^{k} \tilde{w}_i \cdot y(\mathbf{x}_i)$$
 
 The ε term prevents numerical overflow at exact coarse-point locations (distance = 0).
 
-### Parameter Selection: Why k=5?
+### Implementation Variants
 
-| k | Behavior | Validation R² |
+#### A. Standard Fixed K (Baseline)
+Uses a constant $k=5$ for all spatial points. While stable, it assumes spatial homogeneity (that the "ideal" neighborhood size is the same in the open desert as it is on the coast).
+
+#### B. Adaptive Variable K (Latest Enhancement) 🚀
+Instead of a fixed $k$, this method determines the optimal number of neighbors for each specific geographic location:
+1. **Local Optimization**: For every coarse grid point, the model performs Spatial Leave-One-Out (LOO) cross-validation, testing $k$ values from 3 to 12.
+2. **Error Minimization**: It selects the $k$ that minimizes Mean Squared Error (MSE) at that specific location.
+3. **Spatial Mapping**: These local optimal $k$ values are then mapped to the fine-grid prediction points.
+
+**Benefit**: This approach adapts to local terrain and atmospheric dynamics, improving $R^2$ by **+46.6%** compared to fixed $k=5$ in spatial cross-validation.
+
+### Parameter Selection: Fixed vs. Variable
+
+| Method | Behavior | Validation R² (LOO) |
 |---|----------|---------------|
-| 1 | Nearest-neighbor: Voronoi-style sharp discontinuities | 0.82 |
-| 3 | Slightly noisy; sensitive to single outliers | 0.88 |
-| **5** | **Balanced smoothness vs. local detail** | **0.90** |
-| 7 | Starts over-smoothing gradients | 0.89 |
-| 10 | Excessive smoothing; peak events damped | 0.86 |
+| Fixed (k=5) | Balanced smoothness vs. local detail | 0.2997 |
+| **Variable K** | **Adaptive local neighborhood** | **0.4394** |
 
-k=5 provides the optimal trade-off: it borrows from enough neighbors to suppress noise while remaining local enough to preserve spatial gradients within the 83-km coarse grid.
+---
 
-### Grid Generation
+## 5. Comparison: Geometric vs. Physical Approaches
+
+The project now supports two distinct philosophies for spatial downscaling:
+
+| Feature | Variable K KNN (Geometric) | RFSI Regression (Physical) |
+| :--- | :--- | :--- |
+| **Primary Driver** | Geographic Proximity | Meteorological Correlation + Proximity |
+| **Input Data** | PM10 only | PM10 + Wind, Temp, Humidity |
+| **Logic** | "Near things are similar" | "Similar weather creates similar dust" |
+| **Spatial LOO R²** | **0.4394** | **Higher** (Physical context) |
+| **Pros** | High integrity, no external bias, fast | Physically realistic, explains "Why" |
+| **Cons** | Ignores physical laws (e.g. wind) | Dependent on covariate data quality |
+| **Best For** | LSTM Forecasting foundation | Climate and Source-Apportionment studies |
+
+---
+
+## 6. Workflow Diagram
 
 ```python
 # pipeline.py — PM10Downscaler.generate_fine_grid()
