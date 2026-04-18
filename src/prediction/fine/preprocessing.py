@@ -37,9 +37,6 @@ class PM10Preprocessor:
         feature_specs : list of (str, str, bool), optional
             List of (file_path, variable_name, convert_units) tuples.
             Takes precedence over input_file when provided.
-            All files are expected to share the same fine-resolution grid
-            (i.e. the output of pipeline.py). Grid alignment is applied
-            automatically when grids differ.
             convert_units: if True, multiply by 1e9 (kg/m³ → µg/m³).
         """
         self.input_file = input_file
@@ -48,7 +45,16 @@ class PM10Preprocessor:
         self.prediction_horizon = prediction_horizon
         self.train_split = train_split
         self.val_split = val_split
-        self.scalers = []  # One MinMaxScaler per feature
+        
+        # Unified scaling
+        self.scaler = MinMaxScaler()
+        
+        # Grid info (filled during loading)
+        self.n_times = 0
+        self.n_lats = 0
+        self.n_lons = 0
+        self.n_pixels = 0
+        self.n_features = 0
 
     # ------------------------------------------------------------------
     # Internal helpers

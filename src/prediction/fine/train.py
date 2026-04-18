@@ -8,22 +8,28 @@ from src.prediction.fine.preprocessing import PM10Preprocessor
 from src.prediction.fine.model import PM10Forecaster
 
 class PM10Trainer:
-    def __init__(self, data_path, output_dir='results/models/fine'):
+    def __init__(self, data_path=None, feature_specs=None, output_dir='results/models/fine'):
         self.data_path = data_path
+        self.feature_specs = feature_specs
         self.output_dir = output_dir
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
         
         os.makedirs(output_dir, exist_ok=True)
         
         # Hyperparams
-        self.batch_size = 32 # Smaller batch size for larger per-sample memory? 84 vs 1300 float32s is fine.
+        self.batch_size = 32
         self.learning_rate = 1e-3
         self.num_epochs = 20
         self.input_dim = None 
         
     def setup(self):
         print("Setting up data loaders...")
-        self.preprocessor = PM10Preprocessor(self.data_path, sequence_length=24, prediction_horizon=8)
+        self.preprocessor = PM10Preprocessor(
+            input_file=self.data_path, 
+            feature_specs=self.feature_specs,
+            sequence_length=24, 
+            prediction_horizon=8
+        )
         self.train_loader, self.val_loader, self.test_loader = self.preprocessor.prepare_loaders(self.batch_size)
         
         sample_X, _ = next(iter(self.train_loader))
@@ -71,6 +77,10 @@ class PM10Trainer:
             if val_loss < best_val_loss:
                 best_val_loss = val_loss
                 torch.save(self.model.state_dict(), os.path.join(self.output_dir, 'best_model.pth'))
+                # Also save scaler info for inference/viz
+                import pickle
+                with open(os.path.join(self.output_dir, 'scalers.pkl'), 'wb') as f:
+                    pickle.dump(self.preprocessor.scalers, f)
                 
         self.plot_history()
         
@@ -99,6 +109,13 @@ class PM10Trainer:
         plt.close()
 
 if __name__ == "__main__":
-    trainer = PM10Trainer('results/data/PM10_downscaled_025.nc')
+    # Updated to point to the new variable-k downscaled data
+    DATA_PATH = 'results/data/pm10_variable_k_downscaled_025.nc'
+    
+    if not os.path.exists(DATA_PATH):
+        print(f"Warning: {DATA_PATH} not found. Falling back to default downscaled name.")
+        DATA_PATH = 'results/data/pm10_p90_downscaled_025.nc'
+
+    trainer = PM10Trainer(data_path=DATA_PATH)
     trainer.setup()
     trainer.train()
