@@ -375,6 +375,9 @@ class MultiFeatureDownscaler:
         self._nn_coarse_dist = None
         self._nn_fine_idx    = None   # (n_fine,   k_rfsi) — nearest coarse points
         self._nn_fine_dist   = None
+        # Column medians from training feature matrix — stored for consistent NaN
+        # imputation at prediction time (Goovaerts 1997; Sekulić et al. 2020).
+        self._rfsi_col_meds  = None
 
     # ------------------------------------------------------------------ #
     # Loading                                                              #
@@ -595,7 +598,11 @@ class MultiFeatureDownscaler:
             # Neighbor PM10 observations for each coarse point (LOO — excludes self)
             # target_flat[t_idx][:, nn_idx]: (n_t, n_coarse, k_rfsi)
             pm10_nn = target_flat[t_idx][:, self._nn_coarse_idx]   # (n_t, n_coarse, k)
-            pm10_nn = np.nan_to_num(pm10_nn.reshape(n_t * n_coarse, self.k_rfsi), nan=0.0)
+            # Do NOT pre-fill with zero: NaN neighbour observations carry real
+            # information (absence/masking). Let the column-median step below
+            # handle imputation uniformly across all features so that the RF
+            # never trains on spurious zero-PM10 signals.
+            pm10_nn = pm10_nn.reshape(n_t * n_coarse, self.k_rfsi)
             dist_nn = np.tile(self._nn_coarse_dist, (n_t, 1))      # (n_t * n_coarse, k)
             X = np.concatenate([X_base, pm10_nn, dist_nn], axis=1)
             feat_names += ([f'pm10_nn{i+1}' for i in range(self.k_rfsi)] +
@@ -611,6 +618,11 @@ class MultiFeatureDownscaler:
             m = np.isnan(X[:, ci])
             if m.any():
                 X[m, ci] = col_meds[ci]
+
+        if self.use_rfsi:
+            # Persist training medians so predict_and_correct can apply the
+            # same imputation schema (Roberts et al. 2017, Ecography 40:913).
+            self._rfsi_col_meds = col_meds.copy()
 
         print(f"  Samples: {X.shape[0]:,}  Features ({len(feat_names)}): {feat_names}")
 
@@ -681,9 +693,7 @@ class MultiFeatureDownscaler:
             # RFSI: append LOO neighbor PM10 values + distances as RF features
             # _nn_coarse_idx already excludes self (LOO), shape (n_coarse, k_rfsi)
             pm10_nn = target_flat[t_test][:, self._nn_coarse_idx]   # (n_test, n_coarse, k)
-            pm10_nn = np.nan_to_num(
-                pm10_nn.reshape(n_test * n_coarse, self.k_rfsi), nan=0.0
-            )
+            pm10_nn = pm10_nn.reshape(n_test * n_coarse, self.k_rfsi)
             dist_nn = np.tile(self._nn_coarse_dist, (n_test, 1))    # (n_test*n_coarse, k)
             X_all   = np.concatenate([X_base, pm10_nn, dist_nn], axis=1)
         else:
@@ -811,17 +821,25 @@ class MultiFeatureDownscaler:
             aux_f   = [aux_fine_chunk[v].ravel()[:, None] for v in aux_names]
 
             if self.use_rfsi:
-                # RFSI: append k nearest coarse PM10 observations + distances
-                # _nn_fine_idx: (n_fine, k_rfsi) — nearest coarse indices
+                # RFSI: append k nearest coarse PM10 observations + distances.
+                # Neighbour values may be NaN (masked/below-threshold); impute
+                # with the training column medians stored in _rfsi_col_meds so
+                # that the RF sees the same feature distribution as at train time.
                 pm10_nn_fine = target_flat[t0:t1][:, self._nn_fine_idx]   # (n_t, n_fine, k)
-                pm10_nn_fine = np.nan_to_num(
-                    pm10_nn_fine.reshape(n_t * n_fine, self.k_rfsi), nan=0.0
-                )
+                pm10_nn_fine = pm10_nn_fine.reshape(n_t * n_fine, self.k_rfsi)
                 dist_nn_fine = np.tile(self._nn_fine_dist, (n_t, 1))      # (n_t*n_fine, k)
                 X_f = np.concatenate([tc_fine] + aux_f + [pm10_nn_fine, dist_nn_fine], axis=1)
+                # Consistent NaN imputation using training column medians
+                if self._rfsi_col_meds is not None and np.isnan(X_f).any():
+                    for _ci in range(X_f.shape[1]):
+                        _m = np.isnan(X_f[:, _ci])
+                        if _m.any():
+                            X_f[_m, _ci] = self._rfsi_col_meds[_ci]
             else:
                 X_f = np.concatenate([tc_fine] + aux_f, axis=1) if aux_f else tc_fine
 
+            # np.nan_to_num is a last-resort safety net; for RFSI the loop above
+            # should have already cleared all NaN entries.
             yf = self.rf_model.predict(np.nan_to_num(X_f, nan=0.0)).astype(np.float32)
 
             if self.use_rfsi:
@@ -887,36 +905,341 @@ class MultiFeatureDownscaler:
         return ds_out
 
 
+def run_all_features_knn(data_dir, output_path,
+                         k_range=range(3, 13), subsample_k_opt=500,
+                         chunk_size=1000, random_state=42):
+    """
+    Variable-K KNN-IDW downscale all 7 features to the fine 0.25° grid.
+
+    Algorithm
+    ---------
+    1. Load PM10 coarse grid as spatial reference.
+    2. Optimise K per coarse point via LOO cross-validation on PM10
+       (subsampled timesteps for efficiency).  K is in [k_range].
+    3. Map each fine grid point's K from its nearest coarse neighbour.
+    4. Pre-compute variable-K IDW weight matrix (coarse→fine) once.
+    5. Apply that weight matrix to every feature in time-chunked passes.
+    6. Save all 7 variables in one merged NetCDF.
+
+    Parameters
+    ----------
+    data_dir : str
+        Directory containing raw coarse-resolution NetCDF files.
+    output_path : str
+        Destination path for the merged fine-resolution NetCDF.
+    k_range : range
+        Search range for per-point K optimisation.  Default range(3, 13).
+    subsample_k_opt : int
+        Number of time steps randomly sampled for K LOO optimisation.
+    chunk_size : int
+        Time steps per processing chunk (memory control).
+    random_state : int
+        Reproducibility seed.
+    """
+    FEATURES = [
+        # (filename,                                    var_name,                  out_name, time_dim,     convert_units)
+        ('pm10_masked_p90_threshold.nc',                'pm10_p90',                'pm10',   'valid_time', True ),
+        ('pm2.5_masked_p90_threshold.nc',               'pm2p5_p90',               'pm25',   'valid_time', True ),
+        ('2m_temperature_clipped_p90_threshold.nc',     't2m_p90',                 't2m',    'time',       False),
+        ('relative_humidity_clipped_p90_threshold.nc',  'relative_humidity_p90',   'rh',     'time',       False),
+        ('10m_wind_speed_clipped_p90_threshold.nc',     'wind_speed_p90',          'ws',     'time',       False),
+        ('10m_wind_direction_clipped_p90_threshold.nc', 'wind_direction_p90',      'wd',     'time',       False),
+        ('era5_tp_2003_2024_clipped_p90_threshold.nc',  'total_precipitation_p90', 'tp',     'time',       False),
+    ]
+
+    max_k = max(k_range)
+
+    # ------------------------------------------------------------------ #
+    # Step 1 – Reference grid from PM10                                   #
+    # ------------------------------------------------------------------ #
+    print("=" * 62)
+    print("Step 1 – Loading PM10 reference grid")
+    print("=" * 62)
+    ref_ds    = xr.open_dataset(os.path.join(data_dir, FEATURES[0][0]))
+    ref_lats  = ref_ds.latitude.values    # (25,)
+    ref_lons  = ref_ds.longitude.values   # (31,)
+    ref_times = ref_ds.valid_time.values  # (64288,)
+    pm10_raw  = ref_ds[FEATURES[0][1]].values.astype(np.float64) * 1e9  # µg/m³
+    ref_ds.close()
+
+    n_times   = len(ref_times)
+    n_coarse  = len(ref_lats) * len(ref_lons)
+
+    target_res = 0.25
+    fine_lats  = np.arange(ref_lats.min(), ref_lats.max() + target_res / 2, target_res)
+    fine_lons  = np.arange(ref_lons.min(), ref_lons.max() + target_res / 2, target_res)
+    if ref_lats[0] > ref_lats[-1]:
+        fine_lats = fine_lats[::-1]
+
+    n_fine = len(fine_lats) * len(fine_lons)
+    print(f"  Coarse: {len(ref_lats)}×{len(ref_lons)} = {n_coarse} pts  "
+          f"Fine: {len(fine_lats)}×{len(fine_lons)} = {n_fine} pts  "
+          f"T={n_times}")
+
+    # Coordinate matrices
+    cg_lats, cg_lons = np.meshgrid(ref_lats,  ref_lons,  indexing='ij')
+    fg_lats, fg_lons = np.meshgrid(fine_lats, fine_lons, indexing='ij')
+    X_coarse = np.column_stack((cg_lats.ravel(), cg_lons.ravel()))  # (n_coarse, 2)
+    X_fine   = np.column_stack((fg_lats.ravel(), fg_lons.ravel()))  # (n_fine,   2)
+
+    # ------------------------------------------------------------------ #
+    # Step 2 – Optimise K per coarse point via LOO CV on PM10            #
+    # ------------------------------------------------------------------ #
+    print("\n" + "=" * 62)
+    print(f"Step 2 – Optimising K per coarse point  "
+          f"(k_range={list(k_range)}, subsample={subsample_k_opt})")
+    print("=" * 62)
+
+    rng    = np.random.default_rng(random_state)
+    t_sub  = np.sort(rng.choice(n_times, size=min(subsample_k_opt, n_times), replace=False))
+    pm10_sub = pm10_raw[t_sub].reshape(len(t_sub), -1)  # (T_sub, n_coarse)
+
+    # Pre-compute LOO neighbours for every coarse point (max_k+1, drop self)
+    nn_loo = NearestNeighbors(n_neighbors=max_k + 1, algorithm='auto')
+    nn_loo.fit(X_coarse)
+    loo_dists, loo_idxs = nn_loo.kneighbors(X_coarse)
+    loo_idxs  = loo_idxs[:, 1:]   # (n_coarse, max_k)  — exclude self
+    loo_dists = loo_dists[:, 1:]
+
+    local_k = np.full(n_coarse, max_k, dtype=np.int32)
+
+    for i in range(n_coarse):
+        y_true     = pm10_sub[:, i]                    # (T_sub,)
+        valid_t    = ~np.isnan(y_true)
+        if valid_t.sum() < 10:                         # skip near-empty points
+            continue
+        y_true_v   = y_true[valid_t]
+        best_mse   = np.inf
+        best_k     = max_k
+
+        for k in k_range:
+            dists_k = loo_dists[i, :k]
+            idxs_k  = loo_idxs[i, :k]
+            w       = 1.0 / (dists_k + 1e-10)
+            w      /= w.sum()
+            y_pred  = np.nansum(pm10_sub[np.ix_(valid_t.nonzero()[0], idxs_k)] * w, axis=1)
+            mse     = np.mean((y_true_v - y_pred) ** 2)
+            if mse < best_mse:
+                best_mse = mse
+                best_k   = k
+
+        local_k[i] = best_k
+
+    print(f"  K optimisation done.  "
+          f"min={local_k.min()}  max={local_k.max()}  "
+          f"mean={local_k.mean():.2f}  median={np.median(local_k):.0f}")
+
+    # Held-out evaluation set: strictly disjoint from K-optimisation sample.
+    # Using the same timesteps for both tuning and scoring produces optimistically
+    # biased metrics (Roberts et al. 2017, Ecography 40:913-929).
+    _remaining = np.setdiff1d(np.arange(n_times), t_sub)
+    rng_eval   = np.random.default_rng(random_state + 1)
+    n_eval     = min(subsample_k_opt, len(_remaining))
+    t_eval     = np.sort(rng_eval.choice(_remaining, size=n_eval, replace=False))
+    print(f"  Held-out eval set: {n_eval} timesteps (disjoint from K-opt sample)")
+
+    # ------------------------------------------------------------------ #
+    # Step 3 – Map optimal K to fine grid (nearest coarse point)         #
+    # ------------------------------------------------------------------ #
+    print("\n" + "=" * 62)
+    print("Step 3 – Mapping variable K to fine grid")
+    print("=" * 62)
+
+    nn_c2f = NearestNeighbors(n_neighbors=1, algorithm='auto')
+    nn_c2f.fit(X_coarse)
+    _, nearest_coarse = nn_c2f.kneighbors(X_fine)
+    fine_k = local_k[nearest_coarse.ravel()]   # (n_fine,)
+
+    # ------------------------------------------------------------------ #
+    # Step 4 – Pre-compute variable-K IDW weight matrix (coarse → fine)  #
+    # ------------------------------------------------------------------ #
+    print("\n" + "=" * 62)
+    print("Step 4 – Building variable-K IDW weight matrix")
+    print("=" * 62)
+
+    nn_interp = NearestNeighbors(n_neighbors=max_k, algorithm='auto')
+    nn_interp.fit(X_coarse)
+    distances, knn_indices = nn_interp.kneighbors(X_fine)  # (n_fine, max_k)
+
+    # Base IDW weights
+    base_w = 1.0 / (distances + 1e-10)                    # (n_fine, max_k)
+
+    # Mask columns beyond each fine point's optimal K → zero them out
+    k_mask    = np.arange(max_k)[np.newaxis, :] < fine_k[:, np.newaxis]  # (n_fine, max_k)
+    base_w   *= k_mask                                     # zero beyond local K
+    row_sums  = base_w.sum(axis=1, keepdims=True)
+    knn_weights = base_w / row_sums                        # (n_fine, max_k), normalised
+
+    print(f"  Weight matrix ready: {knn_weights.shape}  "
+          f"(non-zero entries per row: min={k_mask.sum(1).min()}, "
+          f"max={k_mask.sum(1).max()}, mean={k_mask.sum(1).mean():.1f})")
+
+    # ------------------------------------------------------------------ #
+    # Step 5 – Downscale each feature                                     #
+    # ------------------------------------------------------------------ #
+    fine_vars       = {}
+    feature_metrics = {}   # collects per-feature LOO CV results for summary table
+
+    FEATURE_UNITS = {
+        'pm10': 'µg/m³', 'pm25': 'µg/m³', 't2m': 'K',
+        'rh':   '%',     'ws':   'm/s',    'wd':  '° (circular ⚠)',
+        'tp':   'mm',
+    }
+
+    for fname, var_name, out_name, time_dim, convert in FEATURES:
+        fpath = os.path.join(data_dir, fname)
+        print(f"\n[Var-K KNN] '{out_name}'  ←  {fname}")
+
+        ds  = xr.open_dataset(fpath)
+        da  = ds[var_name]
+
+        # Align spatial grid to PM10 reference if needed
+        curr_lats = ds.latitude.values
+        curr_lons = ds.longitude.values
+        if not (curr_lats.shape == ref_lats.shape and
+                curr_lons.shape == ref_lons.shape and
+                np.allclose(curr_lats, ref_lats, atol=1e-4) and
+                np.allclose(curr_lons, ref_lons, atol=1e-4)):
+            print(f"  Regridding ({len(curr_lats)}×{len(curr_lons)}) "
+                  f"→ PM10 ref ({len(ref_lats)}×{len(ref_lons)})")
+            da = da.interp(latitude=ref_lats, longitude=ref_lons)
+
+        data = da.values.astype(np.float64)
+
+        # Fill any NaN introduced by boundary extrapolation during regridding
+        # with the per-timestep spatial mean so LOO CV and IDW never see NaN inputs
+        nan_mask = np.isnan(data)
+        if nan_mask.any():
+            t_means = np.nanmean(data, axis=(1, 2), keepdims=True)
+            data    = np.where(nan_mask, t_means, data)
+        ds.close()
+
+        if convert:
+            print("  Converting kg/m³ → µg/m³  (×1e9)")
+            data = data * 1e9
+
+        # Chunked variable-K IDW
+        data_flat = data.reshape(n_times, -1)                             # (T, n_coarse)
+        fine_flat = np.full((n_times, n_fine), np.nan, dtype=np.float32)
+
+        for i in range(0, n_times, chunk_size):
+            j        = min(i + chunk_size, n_times)
+            chunk    = data_flat[i:j]                                     # (C, n_coarse)
+            gathered = chunk[:, knn_indices]                              # (C, n_fine, max_k)
+            valid    = ~np.isnan(gathered)
+            masked_w = knn_weights[np.newaxis, :, :] * valid             # (C, n_fine, max_k)
+            sum_w    = masked_w.sum(axis=2)                               # (C, n_fine)
+            wsum     = np.nansum(gathered * masked_w, axis=2)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                fine_flat[i:j] = (wsum / sum_w).astype(np.float32)
+
+        # Non-negativity for concentrations and precipitation
+        if out_name in ('pm10', 'pm25', 'tp'):
+            fine_flat = np.clip(fine_flat, 0, None)
+
+        fine_vars[out_name] = fine_flat.reshape(n_times, len(fine_lats), len(fine_lons))
+        print(f"  ✓  shape={fine_vars[out_name].shape}  "
+              f"min={np.nanmin(fine_flat):.3f}  max={np.nanmax(fine_flat):.3f}")
+
+        # ── Spatial LOO evaluation on held-out timesteps (t_eval ∩ t_sub = ∅) ──
+        feat_eval = data_flat[t_eval]                         # (T_eval, n_coarse) — held-out
+        y_true_all, y_pred_all = [], []
+
+        for i in range(n_coarse):
+            k       = int(local_k[i])
+            idxs_k  = loo_idxs[i, :k]
+            dists_k = loo_dists[i, :k]
+            w       = 1.0 / (dists_k + 1e-10)
+            w      /= w.sum()
+
+            y_true = feat_eval[:, i]
+            y_pred = np.nansum(feat_eval[:, idxs_k] * w, axis=1)
+
+            valid = ~np.isnan(y_true) & ~np.isnan(y_pred)
+            y_true_all.append(y_true[valid])
+            y_pred_all.append(y_pred[valid])
+
+        y_true_all = np.concatenate(y_true_all)
+        y_pred_all = np.concatenate(y_pred_all)
+
+        r2   = r2_score(y_true_all, y_pred_all)
+        rmse = np.sqrt(mean_squared_error(y_true_all, y_pred_all))
+        mae  = mean_absolute_error(y_true_all, y_pred_all)
+        mean_obs  = float(np.mean(y_true_all))
+        bias      = float(np.mean(y_pred_all - y_true_all))
+        nrmse_pct = rmse / (abs(mean_obs) + 1e-12) * 100.0
+        print(f"  LOO CV →  R²={r2:.4f}  RMSE={rmse:.4f}  "
+              f"nRMSE={nrmse_pct:.2f}%  MAE={mae:.4f}  Bias={bias:+.4f}")
+        feature_metrics[out_name] = dict(r2=r2, rmse=rmse, mae=mae,
+                                         nrmse_pct=nrmse_pct, bias=bias,
+                                         mean_obs=mean_obs)
+
+    # ------------------------------------------------------------------ #
+    # Step 5b – Reliability summary table (all features)                  #
+    # ------------------------------------------------------------------ #
+    print("\n" + "=" * 80)
+    print("  DOWNSCALING RELIABILITY SUMMARY  —  Spatial LOO CV on held-out timesteps")
+    print("  (K optimised on independent sample; eval set has zero overlap)")
+    print("=" * 80)
+    hdr = f"  {'Feature':<8} {'Unit':<16} {'R²':>7} {'RMSE':>10} {'nRMSE%':>8} {'MAE':>10} {'Bias':>10}"
+    print(hdr)
+    print("  " + "-" * 76)
+    for feat, m in feature_metrics.items():
+        unit = FEATURE_UNITS.get(feat, '?')
+        star = " *" if feat == 'wd' else ""
+        print(f"  {feat:<8} {unit:<16} {m['r2']:>7.4f} "
+              f"{m['rmse']:>10.4f} {m['nrmse_pct']:>7.2f}% "
+              f"{m['mae']:>10.4f} {m['bias']:>+10.4f}{star}")
+    print("  " + "-" * 76)
+    print("  * Wind direction (wd) is a circular variable (0–360°); standard RMSE")
+    print("    underestimates error near the 0°/360° wrap. Treat wd metrics as indicative.")
+    print()
+    print("  Thresholds used in atmospheric downscaling literature:")
+    print("    R² > 0.85  →  acceptable;  > 0.90  →  good;  > 0.95  →  excellent")
+    print("    nRMSE < 15%  →  acceptable;  < 10%  →  good")
+    print("    |Bias| < 1% of mean  →  no systematic error")
+    print("=" * 80)
+
+    # ------------------------------------------------------------------ #
+    # Step 6 – Merge and save                                             #
+    # ------------------------------------------------------------------ #
+    print("\n" + "=" * 62)
+    print(f"Step 6 – Saving merged NetCDF → {output_path}")
+    print("=" * 62)
+
+    ds_out = xr.Dataset(
+        {name: (['valid_time', 'latitude', 'longitude'], arr)
+         for name, arr in fine_vars.items()},
+        coords={
+            'valid_time': ref_times,
+            'latitude':   fine_lats,
+            'longitude':  fine_lons,
+        },
+        attrs={
+            'description': 'Variable-K KNN-IDW downscaled multi-feature data at 0.25°',
+            'features':    ', '.join(fine_vars.keys()),
+            'method':      f'Variable-K KNN-IDW  k_range={list(k_range)}',
+            'k_mean':      float(local_k.mean()),
+            'source_dir':  data_dir,
+        },
+    )
+    # Remove any partial file from a previous failed run before writing
+    if os.path.exists(output_path):
+        os.remove(output_path)
+    ds_out.to_netcdf(output_path)
+    print(f"  Saved. Variables: {list(fine_vars.keys())}")
+    return ds_out
+
+
 if __name__ == "__main__":
     DATA_DIR = 'data/p90_threshold SAUDI'
     os.makedirs('results/data', exist_ok=True)
 
-    # Meteorological covariates shared by PM10 and PM2.5 downscaling
-    auxiliary = [
-        (f'{DATA_DIR}/2m_temperature_clipped_p90_threshold.nc',    't2m_p90'),
-        (f'{DATA_DIR}/relative_humidity_clipped_p90_threshold.nc', 'relative_humidity_p90'),
-        (f'{DATA_DIR}/10m_wind_speed_clipped_p90_threshold.nc',    'wind_speed_p90'),
-        (f'{DATA_DIR}/10m_wind_direction_clipped_p90_threshold.nc','wind_direction_p90'),
-    ]
-
-    for target_file, target_var, out_name in [
-        (f'{DATA_DIR}/pm10_masked_p90_threshold.nc',  'pm10_p90',  'pm10_p90_downscaled_025.nc'),
-        (f'{DATA_DIR}/pm2.5_masked_p90_threshold.nc', 'pm2p5_p90', 'pm2p5_p90_downscaled_025.nc'),
-    ]:
-        print(f"\n{'='*62}\nDownscaling {target_var} with RFSI...\n{'='*62}")
-        d = MultiFeatureDownscaler(
-            target_file=target_file,
-            target_var=target_var,
-            auxiliary_files=auxiliary,
-            convert_target_units=True,
-            n_estimators=100,
-            subsample_timesteps=2000,
-            use_rfsi=True,
-            k_rfsi=5,
-        )
-        d.load_and_preprocess()
-        d.generate_fine_grid()
-        d.train_rf()
-        d.evaluate()
-        d.predict_and_correct()
-        d.postprocess_and_save(f'results/data/{out_name}')
+    print(f"\n{'='*62}\nKNN downscaling all features for LSTM input...\n{'='*62}")
+    run_all_features_knn(
+        data_dir=DATA_DIR,
+        output_path='results/data/all_features_fine_025.nc',
+        k_range=range(3, 13),
+        subsample_k_opt=500,
+        chunk_size=1000,
+    )

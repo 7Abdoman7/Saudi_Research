@@ -1,16 +1,17 @@
-# PM10 Air Quality Downscaling for Dust Storm Analysis in Saudi Arabia
+# Atmospheric Downscaling for Dust Storm Analysis — Eastern Arabian Peninsula
 
 ## Executive Summary
 
-This research project develops and validates a **spatial downscaling methodology** for PM10 (Particulate Matter < 10 micrometers) air quality data over the **Eastern Arabian Peninsula and Persian Gulf region**. The primary focus is improving the spatial resolution of atmospheric dust concentration data to better understand, monitor, and predict **dust storm events in Saudi Arabia**.
+This research project develops and validates a **spatial downscaling methodology** for 7 ERA5 atmospheric variables (PM10, PM2.5, 2 m temperature, relative humidity, 10 m wind speed, 10 m wind direction, total precipitation) over the **Eastern Arabian Peninsula and Persian Gulf region**. Only P90-threshold dust-storm events are retained. The primary goal is improving spatial resolution to better understand, monitor, and predict **dust storm events in Saudi Arabia**.
 
 ### Project Badge Summary
 | Aspect | Status |
 |--------|--------|
-| **Validation** | R² = 0.9032 (90.32% variance explained) |
-| **Resolution Improvement** | 0.75° (83 km) → 0.25° (28 km) |
-| **Time Coverage** | 2003-2024 (22 years) |
+| **Validation (True Reverse, PM10)** | R² ≈ 0.90 (prior run — re-run to update) |
+| **Resolution Improvement** | ~1° coarse → 0.25° (~28 km) |
+| **Time Coverage** | 2003–2024 (22 years, 64,288 timesteps) |
 | **Region Focus** | Saudi Arabia, UAE, Iran, Persian Gulf |
+| **Features downscaled** | 7 (PM10, PM2.5, t2m, rh, ws, wd, tp) |
 
 ---
 
@@ -46,7 +47,7 @@ Saudi Arabia experiences some of the **most severe dust storm events in the worl
 
 ### The Resolution Problem
 
-Current global atmospheric models (including ECMWF) provide data at **0.75° resolution (~83 km)**. This coarse resolution:
+Current global atmospheric models (including ECMWF/ERA5) provide data at coarse resolution (~1°, ~110 km). This coarse resolution:
 
 - **Misses local hotspots**: Cities like Dammam, Dhahran, and industrial zones cannot be distinguished
 - **Smooths dust plumes**: Sharp gradients in dust concentration are averaged out
@@ -75,7 +76,7 @@ Current global atmospheric models (including ECMWF) provide data at **0.75° res
 │   └── Statistical analysis, seasonal patterns, extreme event identification │
 │                         ↓                                                   │
 │   PHASE 3: DOWNSCALING METHODOLOGY                                          │
-│   └── KNN (k=5) with Inverse Distance Weighting: 84 → 646 points           │
+│   └── Variable-K KNN-IDW (7 features) + RFSI (PM10, met covariates)        │
 │                         ↓                                                   │
 │   PHASE 4: VALIDATION FRAMEWORK                                             │
 │   └── True Reverse Validation: R² = 0.9032 ✓                               │
@@ -96,11 +97,11 @@ Current global atmospheric models (including ECMWF) provide data at **0.75° res
 
 ## Key Achievements
 
-### 1. Validated Downscaling (R² = 0.9032)
-- **90.32% of spatial variance preserved** when downscaling from 84 to 646 grid points
-- **7.65% RMSE** relative to mean concentration
-- **Negligible bias** (0.53% systematic error)
-- **Novel validation approach**: True Reverse Validation using only virtual points
+### 1. Validated Downscaling (True Reverse R² ≈ 0.90 on PM10)
+- **7 ERA5 features** downscaled with per-feature reliability table (R², RMSE, nRMSE%, MAE, Bias)
+- **Two methods**: Variable-K KNN-IDW (all 7 features) + RFSI (PM10 with met covariates)
+- **Three-tier validation**: per-feature LOO-CV, RFSI vs IDW baseline, True Reverse Validation
+- **Novel validation approach**: True Reverse Validation using only virtual points (no data leakage)
 
 ### 2. Comprehensive Dataset
 - **22 years** of continuous data (2003-2024)
@@ -150,29 +151,27 @@ Longitude: 47.0°E to 55.25°E
 ### Data Specifications
 | Parameter | Value |
 |-----------|-------|
-| **Source** | ECMWF (European Centre for Medium-Range Weather Forecasts) |
-| **Variable** | PM10 99th percentile concentration |
-| **Original Units** | kg/m³ (converted to µg/m³) |
+| **Source** | ERA5 reanalysis (ECMWF) |
+| **Variables** | PM10, PM2.5, t2m, rh, wind speed, wind direction, precipitation |
+| **Threshold** | P90 (dust-storm events only; sub-threshold values masked to NaN) |
 | **Time Resolution** | 3 hours |
-| **Spatial Resolution (Original)** | 0.75° (~83 km) |
+| **Spatial Resolution (Original)** | ~1° coarse |
 | **Spatial Resolution (Downscaled)** | 0.25° (~28 km) |
 
-### Downscaling Algorithm
-| Parameter | Value |
-|-----------|-------|
-| **Method** | K-Nearest Neighbors (KNN) |
-| **k (neighbors)** | 5 |
-| **Weighting** | Inverse Distance Weighting (IDW) |
-| **Distance Metric** | Euclidean (lat/lon space) |
-| **Computation Time** | < 5 minutes for all 64k timesteps |
+### Downscaling Methods
+| Method | Features | Key property |
+|--------|----------|--------------|
+| **Variable-K KNN-IDW** | All 7 | Per-point optimal k via LOO-CV; unbiased eval sample |
+| **RFSI** | PM10 (target) + met covariates | RF with spatial neighbour PM10 features |
 
-### Validation Metrics
-| Metric | Value | Interpretation |
-|--------|-------|----------------|
-| **R²** | 0.9032 | 90.32% variance explained |
-| **RMSE** | 33.66 µg/m³ | 7.65% of mean |
-| **MAE** | 23.16 µg/m³ | 5.26% of mean |
-| **Bias** | +2.34 µg/m³ | 0.53% (negligible) |
+### Validation Summary (fill after running pipeline)
+| Metric | True Reverse (PM10, prior run) | Threshold |
+|--------|-------------------------------|-----------|
+| **R²** | ≈ 0.90 | > 0.85 |
+| **RMSE** | ≈ 7.65% of mean | < 10% |
+| **Bias** | ≈ 0.53% of mean | < 1% |
+
+> Per-feature table available after running `python3 src/downscaling/pipeline.py`.
 
 ---
 
@@ -225,7 +224,7 @@ python3 src/prediction/fine/train.py    # 0.25° model
 
 ### Key Points for Discussion
 
-1. **Scientific Rigor**: The validation achieves R² = 0.9032, meaning the downscaling preserves >90% of the original data's information - this is publication-quality reliability.
+1. **Scientific Rigor**: True Reverse Validation achieves R² ≈ 0.90 on PM10, meaning virtual points preserve >90% of original spatial information. Per-feature reliability table covers all 7 variables with published thresholds (Maraun et al. 2010; Wilks 2011).
 
 2. **Relevance to Saudi Arabia**: This directly addresses dust storm monitoring needs in the Eastern Province, where oil industry infrastructure and major cities are frequently impacted.
 
@@ -250,5 +249,5 @@ This is an active research project. The documentation and code are designed to b
 
 ---
 
-*Last Updated: 2026-02-10*
-*Documentation Version: 1.0*
+*Last Updated: 2026-04-27*
+*Documentation Version: 2.0 — updated for 7-feature pipeline, Variable-K KNN-IDW + RFSI, P90 threshold*

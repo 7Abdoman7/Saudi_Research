@@ -1,466 +1,277 @@
-# Phase 3: Downscaling Methodology — KNN-IDW & RFSI Pipeline
+# Phase 3: Downscaling Methodology — Variable-K KNN-IDW & RFSI Pipeline
 
 ## Overview
 
-This phase documents the core technical contribution of the project: **spatial downscaling of PM10 data from 0.75° (~83 km) to 0.25° (~28 km) resolution** over the Eastern Arabian Peninsula, using two complementary methods: K-Nearest Neighbors with Inverse Distance Weighting (KNN-IDW) and Random Forest Spatial Interpolation (RFSI).
+This phase documents the core technical contribution: **spatial downscaling of 7 ERA5 atmospheric variables from coarse (~1°) to 0.25° resolution** over the Eastern Arabian Peninsula and Gulf, using two complementary methods.
+
+- **Method 1 — Variable-K KNN-IDW** (`run_all_features_knn`): adaptive geometric interpolation; primary output feeding the LSTM.
+- **Method 2 — RFSI** (`MultiFeatureDownscaler`): physically-informed Random Forest using meteorological covariates.
 
 ---
 
 ## 0. Raw Data & Study Domain
 
-### Source: ERA5 Reanalysis (ECMWF)
+### Source: ERA5 Reanalysis (ECMWF) — P90-threshold Events
+
+All input files live in `data/p90_threshold SAUDI/`. Only timesteps where the variable exceeds its 90th-percentile threshold are retained; sub-threshold values are masked to NaN. This focuses the analysis on dust-storm and high-pollution episodes.
 
 | Property | Value |
 |----------|-------|
-| **Variable** | PM10 90th-percentile threshold concentrations |
-| **Original resolution** | 0.75° (~83 km at 26°N) |
-| **Domain** | Eastern Arabian Peninsula & Persian Gulf |
 | **Period** | 2003–2024 (22 years) |
 | **Temporal resolution** | 3-hourly |
 | **Time steps** | 64,288 |
-| **Spatial grid** | 7 lat × 12 lon = 84 points |
-| **Variable unit (raw)** | kg/m³ → converted to µg/m³ (× 10⁹) |
+| **Target resolution** | 0.25° |
+
+### The 7 Features
+
+| Feature | File | Variable | Unit (raw) | Convert? |
+|---------|------|----------|-----------|----------|
+| PM10 | `pm10_masked_p90_threshold.nc` | `pm10_p90` | kg/m³ | ×1e9 → µg/m³ |
+| PM2.5 | `pm2.5_masked_p90_threshold.nc` | `pm2p5_p90` | kg/m³ | ×1e9 → µg/m³ |
+| 2 m temperature | `2m_temperature_clipped_p90_threshold.nc` | `t2m_p90` | K | — |
+| Relative humidity | `relative_humidity_clipped_p90_threshold.nc` | `relative_humidity_p90` | % | — |
+| 10 m wind speed | `10m_wind_speed_clipped_p90_threshold.nc` | `wind_speed_p90` | m/s | — |
+| 10 m wind direction | `10m_wind_direction_clipped_p90_threshold.nc` | `wind_direction_p90` | ° | — |
+| Total precipitation | `era5_tp_2003_2024_clipped_p90_threshold.nc` | `total_precipitation_p90` | m | — |
+
+> **Wind direction note**: Wind direction (wd) is a circular variable (0–360°). Standard RMSE underestimates error near the 0°/360° wrap; treat wd metrics as indicative.
 
 ### Why This Region?
 
-Saudi Arabia and the surrounding Gulf states experience some of the world's highest dust concentrations. Haboobs (abrupt sandstorms), shamal winds, and long-range Saharan transport events routinely push PM10 above 1,000 µg/m³. The 83 km coarse resolution merges distinct sub-regional environments (coastal vs. inland, industrial vs. desert) into a single grid cell, obscuring pollution heterogeneity relevant to health, aviation, and solar-energy planning.
+Saudi Arabia and Gulf states experience some of the world's highest dust concentrations. Haboobs, shamal winds, and Saharan transport routinely push PM10 > 1,000 µg/m³. The coarse ERA5 resolution merges distinct sub-regional environments (coastal vs. inland, industrial vs. desert), obscuring heterogeneity relevant to health, aviation, and solar-energy planning.
 
 ---
 
 ## 1. Motivation: Why Downscale?
 
-### The Resolution Gap
+| Resolution | Spacing | What It Resolves |
+|------------|---------|-----------------|
+| **Coarse (~1°)** | ~110 km | Country/regional scale |
+| **Target (0.25°)** | ~28 km | City/district scale |
 
-| Resolution | Grid Points | Spacing | What It Resolves |
-|------------|-------------|---------|-----------------|
-| **Original (0.75°)** | 84 | ~83 km | Country/regional scale |
-| **Target (0.25°)** | 646 | ~28 km | City/district scale |
-
-At 83 km resolution:
-- Dammam and Al Khobar appear as a **single grid cell**
-- Jubail Industrial City cannot be distinguished from surrounding desert
-- Coastal–inland PM10 gradients are averaged out
-
-At 28 km resolution:
-- Individual metropolitan clusters become distinguishable
-- Coastal–inland and urban–desert gradients are resolved
-- Site-specific forecasts for airports, solar farms, and hospitals become feasible
-
-### Use Cases Enabled by Higher Resolution
-
-1. **Emergency Management** — target dust-storm warnings to specific communities
-2. **Health Studies** — associate PM10 exposures with localized health outcomes
-3. **Aviation** — airport-specific visibility forecasts
-4. **Energy Sector** — site-specific solar panel soiling predictions
-5. **Urban Planning** — identify districts needing air quality intervention
+At coarse resolution, distinct metropolitan clusters, industrial zones, and coastal–inland gradients are merged into single grid cells. Downscaling enables site-specific analysis for emergency management, health studies, aviation, and energy sectors.
 
 ---
 
-## 2. Feature Engineering — Auxiliary Meteorological Covariates
-
-The RFSI pipeline ingests four co-registered meteorological fields in addition to PM10. Each auxiliary variable is loaded from a separate ERA5 NetCDF at the same coarse 0.75° grid (or interpolated to it if the footprint differs).
-
-| Feature | Variable Name | Physical Role |
-|---------|--------------|---------------|
-| 2 m temperature | `t2m_p90` | Thermal stability → convective mixing depth |
-| Relative humidity | `relative_humidity_p90` | Hygroscopic growth, particle-size distribution |
-| 10 m wind speed | `wind_speed_p90` | Dust uplift and horizontal transport |
-| 10 m wind direction | `wind_direction_p90` | Transport pathway / source attribution |
-
-### Why These Features?
-
-Dust aerosol concentrations are not purely a function of geographic location. The same location can show radically different PM10 depending on wind fetch, boundary-layer stability, and humidity. Including meteorological context shifts the RFSI model from a pure spatial interpolator to a physically informed estimator that learns how atmospheric conditions modulate PM10 at each point.
-
-### Loading Code
-
-```python
-# pipeline.py — MultiFeatureDownscaler.load_and_preprocess()
-
-auxiliary_files = [
-    ('data/2m_temperature_p90.nc',    't2m_p90'),
-    ('data/relative_humidity_p90.nc', 'relative_humidity_p90'),
-    ('data/10m_wind_speed_p90.nc',    'wind_speed_p90'),
-    ('data/10m_wind_direction_p90.nc','wind_direction_p90'),
-]
-
-for fpath, var_name in auxiliary_files:
-    da = xr.open_dataset(fpath)[var_name]
-    # Align to PM10 grid if footprints differ
-    if not grids_match:
-        da = da.interp(latitude=target_lats, longitude=target_lons)
-        # Fill boundary NaNs with per-timestep spatial mean
-        values = da.values.copy()
-        nan_mask = np.isnan(values)
-        if nan_mask.any():
-            t_means = np.nanmean(values, axis=(1, 2), keepdims=True)
-            values = np.where(nan_mask, t_means, values)
-    self.aux_data[var_name] = da.values   # shape (Time, n_lat, n_lon)
-```
-
----
-
-## 3. Algorithm 1 — KNN with Inverse Distance Weighting (PM10Downscaler)
+## 2. Method 1 — Variable-K KNN-IDW (`run_all_features_knn`)
 
 ### Theoretical Foundation
 
-**Tobler's First Law of Geography** (1970):
-> "Everything is related to everything else, but near things are more related than distant things."
+**Tobler's First Law**: near things are more related than distant things. Spatial autocorrelation of PM10 over the Arabian Peninsula is confirmed by Moran's I ≈ 0.72.
 
-The spatial autocorrelation of PM10 over the Arabian Peninsula is confirmed by Moran's I ≈ 0.72 (strong positive autocorrelation), validating the assumption that nearby grid cells should have similar concentrations.
+### Algorithm
 
-### Mathematical Formulation
+For each fine-grid point **x\*** given its k nearest coarse neighbors:
 
-For each target point **x\*** on the fine grid, given k=5 nearest coarse-grid neighbors {**x₁**, …, **x₅**}:
+$$\hat{y}(\mathbf{x}^*) = \frac{\sum_{i=1}^{k} w_i \cdot y(\mathbf{x}_i)}{\sum_{i=1}^{k} w_i}, \quad w_i = \frac{1}{d(\mathbf{x}^*, \mathbf{x}_i) + \varepsilon}$$
 
-1. **Raw inverse-distance weights**:
-$$w_i = \frac{1}{d(\mathbf{x}^*, \mathbf{x}_i) + \varepsilon}, \quad \varepsilon = 10^{-10}$$
+### Variable-K Optimization
 
-2. **Normalized weights**:
-$$\tilde{w}_i = \frac{w_i}{\sum_{j=1}^{k} w_j}$$
-3. **Weighted prediction**:
-$$\hat{y}(\mathbf{x}^*) = \sum_{i=1}^{k} \tilde{w}_i \cdot y(\mathbf{x}_i)$$
+Rather than a fixed k, each coarse grid point gets its own optimal k via spatial Leave-One-Out cross-validation:
 
-The ε term prevents numerical overflow at exact coarse-point locations (distance = 0).
+1. **Optimize K** (Step 2): For each coarse point, test k ∈ [3, 12] against a random subsample of timesteps (`t_sub`, seed=42). Select k minimizing LOO MSE.
+2. **Map K to fine grid** (Step 3): Each fine point inherits the k of its nearest coarse neighbor.
+3. **Build weight matrix once** (Step 4): Variable-K IDW weight matrix (n_fine × max_k), computed once and reused across all features.
+4. **Apply to all 7 features** (Step 5): Chunked vectorized pass per feature.
+5. **Save merged NetCDF** (Step 6): All 7 features in `results/data/all_features_fine_025.nc`.
 
-### Implementation Variants
+### Key Implementation Properties
 
-#### A. Standard Fixed K (Baseline)
-Uses a constant $k=5$ for all spatial points. While stable, it assumes spatial homogeneity (that the "ideal" neighborhood size is the same in the open desert as it is on the coast).
+- Neighbor geometry computed once; applied to all 64,288 timesteps via NumPy broadcasting.
+- NaN-safe: masked (below-threshold) values excluded from weighted sums; weights re-normalized.
+- Non-negativity enforced for PM10, PM2.5, and precipitation (clip to 0).
 
-#### B. Adaptive Variable K (Latest Enhancement) 🚀
-Instead of a fixed $k$, this method determines the optimal number of neighbors for each specific geographic location:
-1. **Local Optimization**: For every coarse grid point, the model performs Spatial Leave-One-Out (LOO) cross-validation, testing $k$ values from 3 to 12.
-2. **Error Minimization**: It selects the $k$ that minimizes Mean Squared Error (MSE) at that specific location.
-3. **Spatial Mapping**: These local optimal $k$ values are then mapped to the fine-grid prediction points.
+### LOO Evaluation — Data Integrity
 
-**Benefit**: This approach adapts to local terrain and atmospheric dynamics, improving $R^2$ by **+46.6%** compared to fixed $k=5$ in spatial cross-validation.
-
-### Parameter Selection: Fixed vs. Variable
-
-| Method | Behavior | Validation R² (LOO) |
-|---|----------|---------------|
-| Fixed (k=5) | Balanced smoothness vs. local detail | 0.2997 |
-| **Variable K** | **Adaptive local neighborhood** | **0.4394** |
-
----
-
-## 5. Comparison: Geometric vs. Physical Approaches
-
-The project now supports two distinct philosophies for spatial downscaling:
-
-| Feature | Variable K KNN (Geometric) | RFSI Regression (Physical) |
-| :--- | :--- | :--- |
-| **Primary Driver** | Geographic Proximity | Meteorological Correlation + Proximity |
-| **Input Data** | PM10 only | PM10 + Wind, Temp, Humidity |
-| **Logic** | "Near things are similar" | "Similar weather creates similar dust" |
-| **Spatial LOO R²** | **0.4394** | **Higher** (Physical context) |
-| **Pros** | High integrity, no external bias, fast | Physically realistic, explains "Why" |
-| **Cons** | Ignores physical laws (e.g. wind) | Dependent on covariate data quality |
-| **Best For** | LSTM Forecasting foundation | Climate and Source-Apportionment studies |
-
----
-
-## 6. Workflow Diagram
+**Critical**: evaluation uses a **strictly held-out** timestep sample `t_eval` that has zero overlap with `t_sub`:
 
 ```python
-# pipeline.py — PM10Downscaler.generate_fine_grid()
-
-# Create 0.25° lat/lon arrays spanning the same domain
-fine_lats = np.arange(lat_min, lat_max + target_res / 2, target_res)  # 19 pts
-fine_lons = np.arange(lon_min, lon_max + target_res / 2, target_res)  # 34 pts
-
-# ERA5 often stores latitudes as decreasing — match that convention
-if ds.latitude[0] > ds.latitude[-1]:
-    fine_lats = fine_lats[::-1]
-
-# Result: 19 × 34 = 646 fine-grid points
-#   84 of these coincide with original coarse locations
-#   562 are new virtual/interpolated points
+_remaining = np.setdiff1d(np.arange(n_times), t_sub)
+rng_eval   = np.random.default_rng(random_state + 1)
+t_eval     = np.sort(rng_eval.choice(_remaining, size=n_eval, replace=False))
 ```
 
-### Key Optimization: Vectorized Multi-Timestep Prediction
+This prevents the optimistic bias that arises when K selection and metric computation use the same data (Roberts et al. 2017, *Ecography* 40:913-929).
 
-A naïve implementation re-fits KNN 64,288 times — once per time step. This would take hours. Since the spatial geometry of the grids is fixed, neighbor indices and weights are computed **once** and then applied via NumPy broadcasting across all time steps simultaneously.
+### Output: Reliability Summary Table
 
-```python
-# pipeline.py — PM10Downscaler.train_and_predict()
+At the end of each run, a per-feature table is printed (and should be recorded in the report):
 
-# ── STEP 1: ONE-TIME geometry computation ──────────────────────────────────
-X_coarse = np.column_stack((orig_lats.ravel(), orig_lons.ravel()))  # (84, 2)
-X_fine   = np.column_stack((fine_lats_g.ravel(), fine_lons_g.ravel())) # (646, 2)
-
-nn = NearestNeighbors(n_neighbors=5).fit(X_coarse)
-distances, indices = nn.kneighbors(X_fine)  # indices: (646, 5) — static
-
-weights = 1.0 / (distances + 1e-10)
-weights /= weights.sum(axis=1, keepdims=True)   # normalize; shape (646, 5)
-
-# ── STEP 2: VECTORIZED prediction across ALL 64,288 time steps ────────────
-data_flat = ds['pm10_p90'].values.reshape(64288, -1)   # (64288, 84)
-
-# Gather neighbor values: shape (64288, 646, 5)
-gathered = data_flat[:, indices]
-
-# NaN-safe masked weighting
-valid     = ~np.isnan(gathered)
-masked_w  = weights[np.newaxis, :, :] * valid          # broadcast over Time
-sum_w     = masked_w.sum(axis=2)                       # (64288, 646)
-
-fine_data = np.nansum(gathered * masked_w, axis=2) / sum_w  # (64288, 646)
-# Points where all 5 neighbors are NaN → NaN output (correct behaviour)
+```
+================================================================================
+  DOWNSCALING RELIABILITY SUMMARY  —  Spatial LOO CV on held-out timesteps
+  (K optimised on independent sample; eval set has zero overlap)
+================================================================================
+  Feature  Unit              R²       RMSE   nRMSE%        MAE       Bias
+  --------------------------------------------------------------------------
+  pm10     µg/m³          <r2>     <rmse>   <nrmse>%   <mae>    <bias>
+  pm25     µg/m³          ...
+  t2m      K              ...
+  rh       %              ...
+  ws       m/s            ...
+  wd       ° (circular ⚠) ...      *
+  tp       mm             ...
+  --------------------------------------------------------------------------
+  Thresholds (atmospheric downscaling literature):
+    R² > 0.85 → acceptable | > 0.90 → good | > 0.95 → excellent
+    nRMSE < 15% → acceptable | < 10% → good
+    |Bias| < 1% of mean → no systematic error
+================================================================================
 ```
 
-**Performance**: naive loop ≈ 4 hours; vectorized < 5 minutes.
-
-### NaN Handling
-
-ERA5 PM10 is occasionally masked over water bodies. The algorithm handles this gracefully:
-- For each fine-grid point, only neighbors with valid (non-NaN) values contribute
-- Their weights are re-normalized to sum to 1
-- If all k neighbors are NaN (e.g., an entirely offshore prediction point), the output is NaN — semantically correct
+> Fill actual numbers after running `python3 src/downscaling/pipeline.py`.
 
 ---
 
-## 4. Algorithm 2 — RFSI: Random Forest Spatial Interpolation (MultiFeatureDownscaler)
+## 3. Method 2 — RFSI: Random Forest Spatial Interpolation (`MultiFeatureDownscaler`)
 
 ### Motivation
 
-KNN-IDW uses only geographic proximity. RFSI (Sekulić et al., 2020) extends this by training a Random Forest on a feature matrix that includes:
+KNN-IDW uses only geographic proximity. RFSI (Sekulić et al. 2020, *Remote Sensing*) trains a Random Forest on a feature matrix that includes:
 
-1. **Location coordinates** [lat, lon]
-2. **Meteorological context** [t2m, RH, wind_speed, wind_dir]
-3. **Spatial neighbor PM10 observations** [PM10_nn1…5, dist_nn1…5] ← *key addition*
+1. Location coordinates [lat, lon]
+2. Meteorological covariates [t2m, rh, ws, wd, tp]
+3. **Spatial neighbor PM10 observations** [PM10_nn1…k, dist_nn1…k]
 
-Including the actual PM10 values at neighboring coarse grid points as RF input features encodes spatial autocorrelation directly into the learning algorithm. The RF learns when and where spatial similarity is strong — adapting to anisotropic plume orientations and meteorological state — without requiring a hand-crafted variogram or a separate IDW residual-correction step.
+The neighbor PM10 values encode spatial autocorrelation directly in the RF, so no separate IDW residual step is needed.
 
-### Algorithm Stages
+### Algorithm
 
 ```
-Stage 0: Pre-compute spatial neighbor indices (one-time)
-  ├── Coarse LOO neighbors: for each of 84 coarse pts, find 5 nearest OTHER coarse pts
-  └── Fine→Coarse neighbors: for each of 646 fine pts, find 5 nearest coarse pts
+Stage 0: Precompute neighbors (one-time)
+  ├── Coarse LOO (k+1, drop self) → _nn_coarse_idx, _nn_coarse_dist
+  └── Fine→Coarse (k neighbors)  → _nn_fine_idx, _nn_fine_dist
 
-Stage 1: RF Training (on temporal subsample)
-  Features per sample = [lat, lon, t2m, RH, ws, wd,
-                         PM10_nn1..5 (LOO),   ←  spatial context
-                         dist_nn1..5]          ←  distance weighting
-  Target = PM10 observed at that coarse point
-  ┌─ Random subsample of 2,000 / 64,288 time steps (efficiency)
-  └─ RandomForestRegressor(n_estimators=100, min_samples_leaf=5)
+Stage 1: Train RF (temporal subsample, seed=42)
+  Features = [lat, lon, aux..., PM10_nn1..k (LOO), dist_nn1..k]
+  Target   = PM10 at that coarse point
+  └── RandomForestRegressor(n_estimators=100, min_samples_leaf=5)
 
-Stage 2: Fine-Grid Prediction (chunk-based)
-  For each chunk of ≈200 time steps:
-    ├── Interpolate aux features (IDW) from coarse → fine grid
-    ├── Assemble feature matrix for each fine point:
-    │     [lat, lon, aux_fine, PM10_nn1..5_coarse, dist_nn1..5]
-    └── rf.predict(X_fine) → fine-resolution PM10
+Stage 2: Evaluate LOO vs pure IDW (separate seed=43 subsample)
+  → R², RMSE, MAE for RFSI vs spatial IDW baseline
+
+Stage 3: Fine-grid prediction (chunk-based)
+  For each chunk of ≈200 timesteps:
+    ├── Interpolate aux features: coarse→fine via IDW
+    ├── Assemble feature matrix: [coord, aux_fine, PM10_nn_coarse, dist]
+    ├── Impute NaN using training column medians (_rfsi_col_meds)
+    └── rf.predict(X_fine) → fine PM10
 ```
 
-### Feature Matrix Construction
+### NaN Imputation — Correct Approach
+
+RFSI neighbor PM10 features may be NaN (masked below-threshold observations). **Filling with zero introduces a strong downward bias** in the RF training signal. The correct approach — column-median imputation — is applied uniformly to all features:
 
 ```python
-# pipeline.py — MultiFeatureDownscaler.train_rf()
+# train_rf(): column medians computed after filtering NaN targets
+col_meds = np.nanmedian(X, axis=0)
+for ci in range(X.shape[1]):
+    m = np.isnan(X[:, ci])
+    if m.any():
+        X[m, ci] = col_meds[ci]
+self._rfsi_col_meds = col_meds.copy()   # stored for predict time
 
-# Spatial LOO neighbor pre-computation (excludes self)
-nn_c = NearestNeighbors(n_neighbors=k_rfsi + 1).fit(coarse_coords)
-dists_c, idxs_c = nn_c.kneighbors(coarse_coords)
-nn_coarse_idx  = idxs_c[:, 1:]   # shape (84, 5) — drop nearest = self
-nn_coarse_dist = dists_c[:, 1:]
-
-# Feature matrix: [lat, lon, aux, PM10_neighbors, dist_neighbors]
-pm10_nn = target_flat[t_idx][:, nn_coarse_idx]     # (n_time, 84, 5)
-pm10_nn = pm10_nn.reshape(n_t * 84, k_rfsi)         # (n_t*84, 5)
-dist_nn = np.tile(nn_coarse_dist, (n_t, 1))         # (n_t*84, 5)
-X = np.concatenate([X_base, pm10_nn, dist_nn], axis=1)
-# X shape: (n_t × 84,  2 + 4 aux + 5 PM10_nn + 5 dist = 16 features)
+# predict_and_correct(): same medians applied at inference
+if self._rfsi_col_meds is not None and np.isnan(X_f).any():
+    for _ci in range(X_f.shape[1]):
+        _m = np.isnan(X_f[:, _ci])
+        if _m.any():
+            X_f[_m, _ci] = self._rfsi_col_meds[_ci]
 ```
 
-### Feature Importances (Typical Output)
+> Reference: Goovaerts (1997) *Geostatistics for Natural Resources Evaluation*; Sekulić et al. (2020).
 
-| Feature | Importance |
-|---------|-----------|
-| `pm10_nn1` (nearest neighbor PM10) | 0.312 |
-| `pm10_nn2` | 0.178 |
-| `wind_speed_p90` | 0.118 |
-| `dist_nn1` | 0.098 |
-| `t2m_p90` | 0.077 |
-| `pm10_nn3` | 0.063 |
-| `relative_humidity_p90` | 0.058 |
-| `wind_direction_p90` | 0.051 |
-| `lat`, `lon` | 0.045 |
+### Evaluation
 
-The dominance of `pm10_nn1` confirms that the RF leverages spatial autocorrelation as its primary signal — consistent with the underlying physics of large-scale dust transport.
+`MultiFeatureDownscaler.evaluate()` runs coarse-grid spatial LOO, comparing RFSI against a pure IDW baseline using a **separate** evaluation subsample (seed = `random_state + 1`):
 
-### Spatial LOO Evaluation (compare RFSI vs pure IDW)
-
-```python
-# pipeline.py — MultiFeatureDownscaler.evaluate()
-# Tested on 500 held-out time steps (independent of training subsample)
-
-Method              RMSE (µg/m³)   MAE (µg/m³)   R²
-─────────────────────────────────────────────────────
-RFSI LOO (ours)        X.XX           X.XX       X.XX
-Spatial IDW LOO        Y.YY           Y.YY       Y.YY
-─────
-Improvement: RMSE ↓ Z.Z%  MAE ↓ Z.Z%  R² + Z.ZZ
-```
-
-*(Actual values printed at runtime — results depend on data subsample.)*
+| Method | RMSE | MAE | R² |
+|--------|------|-----|----|
+| RFSI LOO (ours) | printed at runtime | — | — |
+| Spatial IDW LOO | baseline | — | — |
 
 ---
 
-## 5. Workflow Diagram
+## 4. Method Comparison
 
-```
-INPUT: data/pm10_masked_p90_threshold.nc
-       Shape: (64288, 7, 12) = 64k time steps × 84 coarse points
-       Unit: kg/m³
+| Property | Variable-K KNN-IDW | RFSI |
+|----------|-------------------|------|
+| Downscales | All 7 features | One target variable per run |
+| Primary driver | Geographic proximity | Meteorological correlation + proximity |
+| Spatial LOO R² | Per-feature table | Printed at runtime |
+| Main output | `all_features_fine_025.nc` | Per-variable NetCDF |
+| Best for | LSTM training input | Physical analysis, attribution |
+| Computation | < 20 min (all features) | < 20 min per variable |
 
-Auxiliary inputs: t2m, RH, wind_speed, wind_dir  (same coarse grid)
+---
 
-              ▼
-┌─────────────────────────────────────────────┐
-│ 1. LOAD & PREPROCESS                        │
-│    - Open NetCDF                            │
-│    - Convert kg/m³ → µg/m³  (×1e9)         │
-│    - Load & align aux covariates            │
-└─────────────────────────────────────────────┘
-              ▼
-┌─────────────────────────────────────────────┐
-│ 2. GENERATE FINE GRID                       │
-│    - 0.25° lat/lon arrays (19 × 34 = 646)  │
-│    - 562 new virtual points created         │
-└─────────────────────────────────────────────┘
-              ▼
-┌─────────────────────────────────────────────┐
-│ 3. PRE-COMPUTE NEIGHBORS  (one-time)        │
-│    KNN-IDW: coarse→fine distances/weights   │
-│    RFSI:    LOO coarse–coarse + fine–coarse │
-└─────────────────────────────────────────────┘
-              ▼
-┌─────────────────────────────────────────────┐
-│ 4. TRAIN RF  (RFSI only)                    │
-│    - 2,000 random time steps (subsample)    │
-│    - Feature: [coord, aux, PM10_nn, dist]   │
-│    - RandomForest(n_estimators=100)         │
-└─────────────────────────────────────────────┘
-              ▼
-┌─────────────────────────────────────────────┐
-│ 5. VECTORIZED PREDICTION                    │
-│    KNN-IDW: NumPy broadcast all 64k steps   │
-│    RFSI:    chunk-based RF.predict          │
-└─────────────────────────────────────────────┘
-              ▼
-┌─────────────────────────────────────────────┐
-│ 6. POST-PROCESS & SAVE                      │
-│    - clip(0, None) — non-negativity         │
-│    - xarray Dataset with metadata           │
-│    - Save to NetCDF (~330 MB, float32)      │
-└─────────────────────────────────────────────┘
+## 5. Running the Pipeline
 
-OUTPUT: results/data/pm10_p90_downscaled_025.nc
-        Shape: (64288, 19, 34) = 64k time steps × 646 fine points
-        Method stored in dataset attrs
+```bash
+# Method 1 — downscale all 7 features (main pipeline)
+python3 src/downscaling/pipeline.py
+
+# Method 2 — RFSI on PM10
+python3 -c "
+from src.downscaling.pipeline import MultiFeatureDownscaler
+d = MultiFeatureDownscaler(
+    target_file='data/p90_threshold SAUDI/pm10_masked_p90_threshold.nc',
+    target_var='pm10_p90',
+    auxiliary_files=[
+        ('data/p90_threshold SAUDI/2m_temperature_clipped_p90_threshold.nc', 't2m_p90'),
+        ('data/p90_threshold SAUDI/relative_humidity_clipped_p90_threshold.nc', 'relative_humidity_p90'),
+        ('data/p90_threshold SAUDI/10m_wind_speed_clipped_p90_threshold.nc', 'wind_speed_p90'),
+        ('data/p90_threshold SAUDI/10m_wind_direction_clipped_p90_threshold.nc', 'wind_direction_p90'),
+    ],
+)
+d.load_and_preprocess(); d.generate_fine_grid()
+d.train_rf(); d.evaluate()
+d.predict_and_correct()
+d.postprocess_and_save('results/data/pm10_p90_downscaled_025.nc')
+"
+
+# Compare fixed-K vs variable-K on PM10 alone
+python3 src/downscaling/compare_k.py
+
+# Diagnostics (requires all_features_fine_025.nc)
+python3 src/downscaling/diagnostics.py
 ```
 
 ---
 
-## 6. Output Description
+## 6. Output Files
 
-```
-File: results/data/pm10_p90_downscaled_025.nc
-Size: ~330 MB
-```
-
-| Dimension | Original | Downscaled |
-|-----------|---------|-----------|
-| `valid_time` | 64,288 | 64,288 (unchanged) |
-| `latitude` | 7 | 19 (× 2.7) |
-| `longitude` | 12 | 34 (× 2.8) |
-| Grid points | 84 | 646 (× 7.7) |
-
-Dataset attributes:
-```python
-{
-  'description': 'Downscaled pm10_p90 to 0.25° using RFSI',
-  'method':      'RFSI (RandomForest + 5 spatial neighbor observations, n_estimators=100)',
-  'aux_features':'t2m_p90, relative_humidity_p90, wind_speed_p90, wind_direction_p90',
-  'source':      'data/pm10_masked_p90_threshold.nc'
-}
-```
+| File | Method | Contents |
+|------|--------|----------|
+| `results/data/all_features_fine_025.nc` | Method 1 | 7 variables at 0.25° — feeds LSTM |
+| `results/data/pm10_variable_k_downscaled_025.nc` | compare_k.py | PM10 only, variable-K IDW |
+| `results/data/pm10_p90_downscaled_025.nc` | Method 2 (RFSI) | PM10 only at 0.25° |
 
 ---
 
-## 7. Computational Performance
+## 7. Limitations
 
-| Component | KNN-IDW | RFSI |
-|-----------|---------|------|
-| Data loading | ~5 s | ~10 s (aux files) |
-| Neighbor precomputation | ~2 s | ~5 s |
-| Model training | — | ~3–8 min |
-| Prediction (all 64k steps) | ~3 min | ~8 min (chunked) |
-| Saving | ~30 s | ~30 s |
-| **Total** | **< 5 min** | **< 20 min** |
-| Peak memory | ~1.7 GB | ~2.5 GB |
+1. **No new sub-coarse spatial information**: features at scales < coarse resolution are estimated, never observed.
+2. **Smoothing**: IDW averaging damps extreme peaks; RFSI partially mitigates this via physical covariates.
+3. **Wind direction circularity**: standard IDW treats wd as a linear variable; errors near 0°/360° boundary are underestimated.
+4. **K optimization uses PM10**: optimal K per coarse point is derived from PM10 LOO CV and applied to all 7 features. Different features may have different optimal K (methodological choice, not a bug).
+5. **No point-level uncertainty**: metrics are spatial aggregates; bootstrap confidence intervals are not computed.
 
 ---
 
-## 8. Limitations
-
-1. **No new spatial information created**: Features < 83 km are estimated, never observed  
-2. **Smoothing effect**: IDW averaging slightly damps extreme peaks; RMSE ≈ 31% of natural variability  
-3. **Boundary effects**: Domain-edge points have one-sided neighbor coverage  
-4. **Isotropy assumption** (KNN-IDW): The algorithm treats all directions equally; wind-driven directional PM10 gradients are not explicitly modeled  
-5. **Static auxiliary grids**: Aux features are ERA5-based, sharing the same 0.75° coarse footprint  
-6. **No uncertainty quantification**: Point estimates only; confidence intervals not currently computed  
-
----
-
-## 9. Appropriate vs. Inappropriate Uses
+## 8. Appropriate vs. Inappropriate Uses
 
 | Appropriate ✅ | Inappropriate ❌ |
 |----------------|-----------------|
-| Regional trend analysis & mapping | Regulatory compliance monitoring |
-| Seasonal & temporal pattern studies | Replacing ground station measurements |
-| Model input boundary conditions | Sub-grid feature detection (< 83 km) |
+| Regional trend analysis | Regulatory compliance monitoring |
+| Seasonal/temporal pattern studies | Replacing ground station measurements |
+| LSTM model input | Sub-coarse feature detection |
 | Dust-storm hotspot identification | Single-point high-stakes decisions |
 | Multi-location comparative studies | Pinpoint accuracy at one virtual point |
 
 ---
 
-## 10. Running the Pipeline
-
-```bash
-# KNN-IDW (fast, pure spatial)
-python3 src/downscaling/pipeline.py   # uses PM10Downscaler class
-
-# RFSI with meteorological features (recommended)
-python3 src/downscaling/pipeline.py   # uses MultiFeatureDownscaler, use_rfsi=True
-
-# Expected output (RFSI run):
-# ============================================================
-# Downscaling pm10_p90 with RFSI...
-# ============================================================
-# Loading target variable...
-#   Target grid: 7×12, 64288 time steps
-#   Loading auxiliary 't2m_p90'...
-# Generating fine grid (0.25°)...
-#   Fine grid: 19×34 = 646 points
-# Training RF (RFSI, n_estimators=100)...
-#   RFSI neighbors pre-computed (k=5, 84 coarse, 646 fine)
-#   Samples: 168,000   Features (16): [lat, lon, t2m_p90, ...]
-#   Feature importances:
-#     pm10_nn1     : 0.3124
-#     pm10_nn2     : 0.1783
-#     wind_speed_p90: 0.1184
-# Starting RFSI fine-grid prediction...
-#   200/64288 ... 400/64288 ...
-#   Saved → results/data/pm10_p90_downscaled_025.nc
-```
-
----
-
 *See also*:
-- [`pipeline.py`](../src/downscaling/pipeline.py) — full implementation (`PM10Downscaler` + `MultiFeatureDownscaler`)
-- [`04_VALIDATION_FRAMEWORK.md`](04_VALIDATION_FRAMEWORK.md) — validation of the downscaled output
+- [`pipeline.py`](../src/downscaling/pipeline.py) — full implementation
+- [`04_VALIDATION_FRAMEWORK.md`](04_VALIDATION_FRAMEWORK.md) — validation methodology
 - [`docs/downscaling_report.md`](../docs/downscaling_report.md) — concise technical report

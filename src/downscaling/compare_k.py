@@ -1,54 +1,62 @@
+"""
+Compare fixed-K vs variable-K IDW downscaling on PM10.
+
+Runs PM10Downscaler with both strategies, reports LOO CV metrics, and saves
+the variable-K downscaled file used by the reverse validation scripts.
+"""
 import os
 import sys
 
-# Add src to path
-sys.path.append(os.path.abspath('src'))
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
-from downscaling.pipeline import PM10Downscaler
+from src.downscaling.pipeline import PM10Downscaler
+
+INPUT_FILE  = 'data/p90_threshold SAUDI/pm10_masked_p90_threshold.nc'
+OUTPUT_PATH = 'results/data/pm10_variable_k_downscaled_025.nc'
+
 
 def compare_k_approaches():
-    input_file = 'data/p90_threshold SAUDI/pm10_masked_p90_threshold.nc'
-    
-    if not os.path.exists(input_file):
-        print(f"Error: Input file {input_file} not found.")
+    if not os.path.exists(INPUT_FILE):
+        print(f"Error: input file not found: {INPUT_FILE}")
         return
 
-    print("Initializing PM10Downscaler...")
-    d = PM10Downscaler(input_file=input_file, variable_name='pm10_p90')
+    print("Initialising PM10Downscaler...")
+    d = PM10Downscaler(input_file=INPUT_FILE, variable_name='pm10_p90')
     d.load_and_preprocess()
     d.generate_fine_grid()
 
-    # 1. Evaluate with Fixed K (k=5)
+    # ── Fixed K (k=5) ──────────────────────────────────────────────────────
     print("\n--- Evaluating Fixed K (k=5) ---")
     fixed_metrics = d.evaluate(use_variable_k=False)
 
-    # 2. Optimize Local K and Evaluate
-    print("\n--- Optimizing Local K and Evaluating ---")
+    # ── Variable K (LOO-optimised per coarse point) ─────────────────────────
+    print("\n--- Optimising local K and evaluating ---")
     d.optimize_k_locally(subsample_times=1000)
     variable_metrics = d.evaluate(use_variable_k=True)
 
-    # Summary
-    print("\n" + "="*40)
+    # ── Summary table ───────────────────────────────────────────────────────
+    print("\n" + "=" * 55)
     print("COMPARISON SUMMARY")
-    print("="*40)
-    print(f"{'Metric':<15} | {'Fixed K':>10} | {'Variable K':>10} | {'Improvement':>10}")
+    print("=" * 55)
+    print(f"{'Metric':<15} | {'Fixed K':>10} | {'Variable K':>10} | {'Delta':>10}")
     print("-" * 55)
-    
-    r2_diff = variable_metrics['r2'] - fixed_metrics['r2']
-    r2_pct = (r2_diff / fixed_metrics['r2']) * 100 if fixed_metrics['r2'] != 0 else 0
-    print(f"{'R²':<15} | {fixed_metrics['r2']:>10.4f} | {variable_metrics['r2']:>10.4f} | {r2_diff:>+10.4f} ({r2_pct:>+5.1f}%)")
-    
-    rmse_diff = variable_metrics['rmse'] - fixed_metrics['rmse']
-    rmse_pct = (rmse_diff / fixed_metrics['rmse']) * 100
-    print(f"{'RMSE':<15} | {fixed_metrics['rmse']:>10.4f} | {variable_metrics['rmse']:>10.4f} | {rmse_diff:>+10.4f} ({rmse_pct:>+5.1f}%)")
-    print("="*40)
 
-    # Save the downscaled results with variable K
-    output_path = 'results/data/pm10_variable_k_downscaled_025.nc'
+    for key, label in [('r2', 'R²'), ('rmse', 'RMSE')]:
+        fv = fixed_metrics[key]
+        vv = variable_metrics[key]
+        delta = vv - fv
+        pct   = delta / (abs(fv) + 1e-9) * 100
+        print(f"{label:<15} | {fv:>10.4f} | {vv:>10.4f} | {delta:>+10.4f} ({pct:>+.1f}%)")
+
+    print("=" * 55)
+
+    # ── Full prediction with variable K → save file ─────────────────────────
     os.makedirs('results/data', exist_ok=True)
-    print(f"\nPerforming full prediction with Variable K...")
+    print(f"\nRunning full variable-K prediction → {OUTPUT_PATH}")
     d.train_and_predict(use_variable_k=True)
-    d.postprocess_and_save(output_path)
+    d.postprocess_and_save(OUTPUT_PATH)
+    print("Done.")
+
 
 if __name__ == "__main__":
     compare_k_approaches()

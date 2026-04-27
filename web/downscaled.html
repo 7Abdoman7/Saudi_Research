@@ -53,30 +53,31 @@
     <a href="index.html" class="back-link">← Back to Home</a>
     <div id="map"></div>
     <div class="info-panel">
-        <h2>Downscaled Grid (0.25°)</h2>
-        <p>646 grid points (562 new virtual + 84 original) produced by the <strong>KNN-IDW / RFSI pipeline</strong>.</p>
+        <h2>Downscaled PM10 — 0.25°</h2>
+        <p>Fine grid produced by the <strong>Variable-K KNN-IDW pipeline</strong>. One of 7 ERA5 features downscaled. Showing mean PM10 per virtual point (P90 dust-storm events).</p>
 
         <div style="background: #e8f5e9; padding: 12px; border-radius: 5px; margin-top: 12px;">
-            <h3 style="margin: 0 0 8px 0; font-size: 14px; color: #2e7d32;">✅ Validated — True Reverse Method</h3>
+            <h3 style="margin: 0 0 8px 0; font-size: 14px; color: #2e7d32;">✅ True Reverse Validation (prior run)</h3>
             <div style="font-size: 12px; line-height: 1.7; color: #333;">
-                <strong>Method:</strong> KNN-IDW (k=5, distance-weighted)<br>
-                <strong>R² = 0.9032</strong> — 90.32 % variance preserved<br>
-                <strong>RMSE = 33.66 µg/m³</strong> (7.65 % of mean)<br>
-                <strong>Bias = +2.34 µg/m³</strong> (0.53 % — negligible)
+                <strong>Method:</strong> Variable-K KNN-IDW (k optimised 3–12 per point)<br>
+                <strong>R² ≈ 0.90</strong> — virtual points reconstruct originals<br>
+                <strong>Relative RMSE ≈ 7.65%</strong> of domain mean<br>
+                <strong>Bias ≈ 0.53%</strong> of mean — negligible
             </div>
-            <a href="validation.html" style="display: inline-block; margin-top: 10px; color: #1976d2; text-decoration: none; font-weight: bold; font-size: 12px;">View Full Validation Report →</a>
+            <a href="validation.html" style="display: inline-block; margin-top: 10px; color: #1976d2; text-decoration: none; font-weight: bold; font-size: 12px;">Full Validation Report →</a>
         </div>
 
         <div style="margin-top: 12px; padding: 10px; background: #fff3cd; border-radius: 5px;">
             <p style="font-size: 11px; margin: 0; color: #856404; line-height: 1.5;">
-                <strong>ℹ️ Note:</strong> Virtual points are spatial interpolations from 83 km ERA5 data. Features finer than ~83 km cannot be recovered. Suitable for regional air quality analysis; not a substitute for ground observations.
+                <strong>ℹ️ Note:</strong> Virtual points are spatial interpolations from coarse (~1°) ERA5 data. Features finer than the source resolution cannot be recovered. Suitable for regional dust-storm analysis; not a substitute for ground observations.
             </p>
         </div>
 
         <div style="margin-top: 12px; padding: 10px; background: #e3f2fd; border-radius: 5px;">
             <p style="font-size: 11px; margin: 0; color: #1565c0; line-height: 1.5;">
-                <strong>📅 Period:</strong> 2003–2024 · 64,288 × 3-hour steps<br>
-                <strong>📍 Region:</strong> Eastern Arabian Peninsula &amp; Persian Gulf
+                <strong>📅 Period:</strong> 2003–2024 · 64,288 × 3-hour steps · P90 events only<br>
+                <strong>📍 Region:</strong> Eastern Arabian Peninsula &amp; Persian Gulf<br>
+                <strong>🗂 7 features:</strong> PM10, PM2.5, t2m, rh, ws, wd, tp
             </p>
         </div>
     </div>

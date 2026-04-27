@@ -11,7 +11,7 @@ class PM10Validator:
         self.ds = pipeline.ds
         self.results = {}
         self.metrics = {}
-        
+
     def cross_validate_spatial_loo(self):
         """
         Leave-One-Out Cross-Validation on grid points.
@@ -22,9 +22,10 @@ class PM10Validator:
         lats = self.ds.latitude.values
         lons = self.ds.longitude.values
         n_points = len(lats) * len(lons)
-        
+
+        var_name = self.pipeline.variable_name
         # Original data flat -> (Time, Space)
-        data_flat = self.ds['pm10_p99'].values.reshape(self.ds.dims['valid_time'], -1)
+        data_flat = self.ds[var_name].values.reshape(self.ds.dims['valid_time'], -1)
         coords_flat = []
         for lat in lats:
             for lon in lons:
@@ -101,26 +102,33 @@ class PM10Validator:
     def consistency_check(self, output_file):
         """
         Check if re-aggregated downscaled data matches original coarse data.
+        Coarsening factor is inferred from the grid resolutions so this works
+        for any input/output resolution pair.
         """
         print("\n--- Consistency Check ---")
         fine_ds = xr.open_dataset(output_file)
+
+        var_name = self.pipeline.variable_name
+        out_var  = f"{var_name}_downscaled"
+
+        # Infer coarsening factor from the two grids' latitude spacing
+        coarse_res = abs(float(self.ds.latitude[1]) - float(self.ds.latitude[0]))
+        fine_res   = abs(float(fine_ds.latitude[1]) - float(fine_ds.latitude[0]))
+        factor     = max(1, round(coarse_res / fine_res))
+        print(f"  Coarse res: {coarse_res:.4f}°  Fine res: {fine_res:.4f}°  "
+              f"Coarsening factor: {factor}×")
+
+        coarsened = fine_ds.coarsen(latitude=factor, longitude=factor,
+                                    boundary='trim').mean()
+
+        orig_mean = self.ds[var_name].mean().item()
+        fine_mean = fine_ds[out_var].mean().item()
+        diff_percent = abs(orig_mean - fine_mean) / (abs(orig_mean) + 1e-12) * 100
         
-        # Coarsen back to approx original resolution
-        # Original: 0.75, Fine: 0.25 (Factor of 3)
-        coarsened = fine_ds.coarsen(latitude=3, longitude=3, boundary='trim').mean()
-        
-        # We need to align with original dataset to subtract
-        # This might be tricky due to slight grid shifts or boundary handling
-        # A simpler check is Global Mean comparison
-        
-        orig_mean = self.ds['pm10_p99'].mean().item()
-        fine_mean = fine_ds['pm10_downscaled'].mean().item()
-        diff_percent = abs(orig_mean - fine_mean) / orig_mean * 100
-        
-        print(f"Original Global Mean: {orig_mean:.4f}")
-        print(f"fine Global Mean: {fine_mean:.4f}")
-        print(f"Difference: {diff_percent:.2f}%")
-        
+        print(f"Original global mean : {orig_mean:.4f}")
+        print(f"Fine-grid global mean: {fine_mean:.4f}")
+        print(f"Difference           : {diff_percent:.2f}%")
+
         self.metrics['consistency_diff_percent'] = diff_percent
         if diff_percent < 5.0:
             print("Consistency Check PASSED (<5%)")
@@ -142,12 +150,24 @@ class PM10Validator:
         print(f"Validation report saved to {report_path}")
 
 if __name__ == "__main__":
-    from downscaling.pipeline import PM10Downscaler
-    
-    pipeline = PM10Downscaler('data/PM10_p99_threshold.nc')
-    pipeline.load_and_preprocess() # Need data loaded
-    
+    import os, sys
+    sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
+    from src.downscaling.pipeline import PM10Downscaler
+
+    INPUT_FILE  = 'data/p90_threshold SAUDI/pm10_masked_p90_threshold.nc'
+    OUTPUT_FILE = 'results/data/pm10_variable_k_downscaled_025.nc'
+    REPORT_PATH = 'docs/downscaling_report.md'
+
+    os.makedirs('docs', exist_ok=True)
+
+    pipeline = PM10Downscaler(INPUT_FILE, variable_name='pm10_p90')
+    pipeline.load_and_preprocess()
+
     val = PM10Validator(pipeline)
     val.cross_validate_spatial_loo()
-    val.consistency_check('results/data/PM10_downscaled_025.nc')
-    val.generate_report('docs/downscaling_report.md')
+    if os.path.exists(OUTPUT_FILE):
+        val.consistency_check(OUTPUT_FILE)
+    else:
+        print(f"Skipping consistency check: {OUTPUT_FILE} not found. "
+              "Run compare_k.py first.")
+    val.generate_report(REPORT_PATH)

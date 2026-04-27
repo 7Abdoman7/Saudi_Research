@@ -9,22 +9,36 @@ class ReverseValidator:
     """
     Reverse validation: Use fine grid to predict back to coarse grid.
     This tests if the downscaled 'virtual' points preserve the original information.
+
+    Parameters
+    ----------
+    original_file   : str  Path to the original coarse-resolution NetCDF.
+    downscaled_file : str  Path to the downscaled fine-resolution NetCDF.
+    coarse_var      : str  Variable name in the original file.
+    fine_var        : str  Variable name in the downscaled file.
+    coarse_units_factor : float  Multiplier applied to coarse data (e.g. 1e9 for kg→µg/m³).
+    k_neighbors     : int  Neighbours used in the reverse IDW prediction.
     """
-    def __init__(self, original_file, downscaled_file):
-        self.original_file = original_file
-        self.downscaled_file = downscaled_file
-        self.k_neighbors = 5
-        self.results = {}
+    def __init__(self, original_file, downscaled_file,
+                 coarse_var='pm10_p90', fine_var='pm10_p90_downscaled',
+                 coarse_units_factor=1e9, k_neighbors=5):
+        self.original_file       = original_file
+        self.downscaled_file     = downscaled_file
+        self.coarse_var          = coarse_var
+        self.fine_var            = fine_var
+        self.coarse_units_factor = coarse_units_factor
+        self.k_neighbors         = k_neighbors
+        self.results             = {}
 
     def load_data(self):
         """Load both original and downscaled datasets."""
         print("Loading datasets...")
 
-        # Original coarse data
         self.ds_orig = xr.open_dataset(self.original_file)
-        self.ds_orig['pm10_p99'] = self.ds_orig['pm10_p99'] * 1e9  # Convert to µg/m³
-
-        # Downscaled fine data
+        if self.coarse_units_factor != 1.0:
+            self.ds_orig[self.coarse_var] = (
+                self.ds_orig[self.coarse_var] * self.coarse_units_factor
+            )
         self.ds_fine = xr.open_dataset(self.downscaled_file)
 
         print(f"Original grid: {len(self.ds_orig.latitude)} x {len(self.ds_orig.longitude)} = {len(self.ds_orig.latitude) * len(self.ds_orig.longitude)} points")
@@ -70,13 +84,10 @@ class ReverseValidator:
         weights = 1.0 / (distances + epsilon)
         weights /= weights.sum(axis=1)[:, np.newaxis]
 
-        # Get fine grid data (Time, Lat, Lon) → (Time, Points)
-        fine_data_flat = self.ds_fine['pm10_downscaled'].values.reshape(
+        fine_data_flat = self.ds_fine[self.fine_var].values.reshape(
             self.ds_fine.dims['valid_time'], -1
         )
-
-        # Original coarse data for comparison
-        orig_data_flat = self.ds_orig['pm10_p99'].values.reshape(
+        orig_data_flat = self.ds_orig[self.coarse_var].values.reshape(
             self.ds_orig.dims['valid_time'], -1
         )
 
@@ -387,15 +398,20 @@ class ReverseValidator:
 
 
 if __name__ == "__main__":
+    import os
     validator = ReverseValidator(
-        original_file='data/PM10_p99_threshold.nc',
-        downscaled_file='results/data/PM10_downscaled_025.nc'
+        original_file='data/p90_threshold SAUDI/pm10_masked_p90_threshold.nc',
+        downscaled_file='results/data/pm10_variable_k_downscaled_025.nc',
+        coarse_var='pm10_p90',
+        fine_var='pm10_p90_downscaled',
+        coarse_units_factor=1e9,
     )
 
     validator.load_data()
     validator.reverse_predict()
     validator.calculate_metrics()
     validator.visualize_results()
-    validator.save_report()
+    os.makedirs('docs', exist_ok=True)
+    validator.save_report('docs/reverse_validation_report.md')
 
     print("\n✅ Reverse validation complete!")
